@@ -55,6 +55,19 @@ import javax.inject.Singleton
 /**
  * Handles any changes needed when the app in upgraded on the device such as setting new preferences
  */
+/** The Wholphin release Glassfin is built on. */
+internal val WHOLPHIN_BASE: Version = Version.fromString("1.1.2")
+
+/**
+ * Glassfin: the versions to run Wholphin's upgrade steps with. Those steps go by Wholphin's
+ * version numbers, and Glassfin's own (1.0.0, 1.0.1…) sit below them, so an update from one
+ * Glassfin version to the next would re-run old Wholphin migrations and reset settings (the
+ * screensaver dimming, for one). Every Glassfin version is Wholphin [WHOLPHIN_BASE] underneath:
+ * a fresh install runs every step, as a fresh Wholphin install does; an update runs none.
+ */
+internal fun wholphinUpgradeGates(previousVersionName: String?): Pair<Version, Version> =
+    (if (previousVersionName == null) Version.fromString("0.0.0") else WHOLPHIN_BASE) to WHOLPHIN_BASE
+
 @Singleton
 class AppUpgradeHandler
     @Inject
@@ -115,11 +128,8 @@ class AppUpgradeHandler
             }
             try {
                 copySubfont(true)
-                upgradeApp(
-                    Version.fromString(previousVersion ?: "0.0.0"),
-                    Version.fromString(newVersion),
-                    appPreferences,
-                )
+                val (gatePrevious, gateCurrent) = wholphinUpgradeGates(previousVersion)
+                upgradeApp(gatePrevious, gateCurrent, appPreferences)
             } catch (ex: Exception) {
                 Timber.e(ex, "Exception during app upgrade")
             }

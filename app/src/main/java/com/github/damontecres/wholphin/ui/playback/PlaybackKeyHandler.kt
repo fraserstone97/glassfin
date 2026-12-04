@@ -56,9 +56,7 @@ class PlaybackKeyHandler(
         if (isDirectionalDpad(it) || isEnterKey(it) || isControllerMedia(it)) {
             if (!controllerViewState.controlsVisible) {
                 if (skipWithLeftRight && isSkipBack(it)) {
-                    val from = player.currentPosition
                     seekBy(-seekBack)
-                    onSkipBack(from)
                 } else if (skipWithLeftRight && isSkipForward(it)) {
                     seekBy(seekForward)
                 } else if (isEnterKey(it) && isDpadSeekVisible()) {
@@ -185,7 +183,11 @@ class PlaybackKeyHandler(
     ) {
         if (isBack) {
             val skipDuration = seekBack * multiplier
+            val from = player.currentPosition
             seekBy(-skipDuration)
+            // Glassfin: every Left with the controls hidden comes through here (a press, or each
+            // step of a hold), so this is where the skip-back subtitles start
+            onSkipBack(from)
         } else {
             val skipDuration = seekForward * multiplier
             seekBy(skipDuration)

@@ -1098,8 +1098,9 @@ class PlaybackViewModel
             val playback = state.value.currentPlayback ?: return
             if (player is MpvPlayer) return
             if (catchUpRestore == null) {
-                // Subtitles the user has on stay as they are
-                if (playback.subtitleIndexEnabled) return
+                // Subtitles the user has on stay as they are. Forced-only subtitles (signs and
+                // foreign lines) count as off, as on Apple TV: they come back afterwards.
+                if (playback.subtitleIndexEnabled && !forcedSubtitlesOnly(playback)) return
                 val index = catchUpSubtitleIndex(playback) ?: return
                 val result =
                     TrackSelectionUtils.createTrackSelections(
@@ -1138,6 +1139,11 @@ class PlaybackViewModel
             if (restore) player.trackSelectionParameters = saved
             _state.update { it.copy(catchUpSubtitles = false) }
         }
+
+        private fun forcedSubtitlesOnly(playback: CurrentPlayback): Boolean =
+            playback.mediaSourceInfo.mediaStreams
+                ?.firstOrNull { it.type == MediaStreamType.SUBTITLE && it.index == playback.subtitleIndex }
+                ?.isForced == true
 
         /** The plain subtitles in the language that's wanted: no forced-only, no SDH if avoidable. */
         private fun catchUpSubtitleIndex(playback: CurrentPlayback): Int? {
