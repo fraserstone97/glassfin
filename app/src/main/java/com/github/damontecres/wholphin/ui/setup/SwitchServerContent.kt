@@ -1,29 +1,33 @@
 package com.github.damontecres.wholphin.ui.setup
 
+import com.github.damontecres.wholphin.ui.glass.GlassButton
+import com.github.damontecres.wholphin.ui.glass.GlassSpinner
+import com.github.damontecres.wholphin.ui.glass.GlassTextField
+import com.github.damontecres.wholphin.ui.glass.setup.GlassSetupSheet
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.setup.SetupHeader
+import com.github.damontecres.wholphin.ui.glass.setup.SetupRow
+import com.github.damontecres.wholphin.ui.glass.setup.SetupText
+import com.github.damontecres.wholphin.ui.glass.setup.setupBackdrop
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import android.Manifest
 import android.content.res.Resources
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -39,8 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
@@ -53,20 +55,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.JellyfinServer
-import com.github.damontecres.wholphin.ui.components.BasicDialog
-import com.github.damontecres.wholphin.ui.components.CircularProgress
 import com.github.damontecres.wholphin.ui.components.DialogItem
 import com.github.damontecres.wholphin.ui.components.DialogPopup
-import com.github.damontecres.wholphin.ui.components.EditTextBox
 import com.github.damontecres.wholphin.ui.components.ErrorMessage
 import com.github.damontecres.wholphin.ui.components.LoadingPage
-import com.github.damontecres.wholphin.ui.components.TextButton
-import com.github.damontecres.wholphin.ui.dimAndBlur
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
 import com.github.damontecres.wholphin.ui.rememberInt
 import com.github.damontecres.wholphin.ui.serverSupportedMessage
@@ -108,117 +104,63 @@ private fun SwitchServerContentInternal(
     var showAddServer by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf<JellyfinServer?>(null) }
     var focusedIndex by rememberInt(0)
-    Box(
-        modifier = modifier.dimAndBlur(showAddServer || showDeleteDialog != null),
-    ) {
+    // Glassfin: a tvOS setup list — each server a row with its address and status.
+    Box(modifier = modifier.fillMaxSize().setupBackdrop()) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(24.dp),
             modifier =
                 Modifier
-                    .fillMaxWidth()
-                    // Center the content like the Select User screen
-                    .align(Alignment.Center)
-                    .padding(16.dp),
+                    .align(Alignment.TopCenter)
+                    .padding(top = 190.ap),
         ) {
-            // Match SwitchUser header height (title + subtitle) to align icons vertically across screens
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.select_server),
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                // Invisible subtitle placeholder to mirror the server name line on the Select User screen
-                Text(
-                    text = "Server placeholder",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.Transparent,
-                )
-            }
-
-            // Horizontal scrollable list of server icons - centered
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                val focusRequester = remember { FocusRequester() }
-                val firstServerFocus = remember { FocusRequester() }
-                LaunchedEffect(state.loading) {
-                    val state = state
-                    when (state.loading) {
-                        is LoadingState.Error,
-                        LoadingState.Loading,
-                        LoadingState.Pending,
-                        -> Unit
-
-                        LoadingState.Success -> focusRequesters.firstOrNull()?.tryRequestFocus()
-                    }
-                }
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                    contentPadding = PaddingValues(horizontal = 48.dp, vertical = 16.dp),
-                    modifier =
-                        Modifier
-                            .wrapContentWidth()
-                            .focusRestorer(firstServerFocus)
-                            .focusRequester(focusRequester),
-                ) {
-                    itemsIndexed(state.servers) { index, server ->
-                        ServerIconCard(
-                            server = server.server,
-                            connectionStatus = server.status,
-                            serverVersionSupported = server.versionSupported,
-                            isCurrentServer = false, // TODO: Determine current server if needed
-                            onClick = {
-                                when (server.status) {
-                                    is ServerConnectionStatus.Success -> {
-                                        viewModel.switchServer(server.server)
-                                    }
-
-                                    ServerConnectionStatus.Pending -> {
-                                        // Do nothing while pending
-                                    }
-
-                                    is ServerConnectionStatus.Error -> {
-                                        viewModel.testServer(server.server)
-                                    }
-                                }
-                            },
-                            onLongClick = {
-                                showDeleteDialog = server.server
-                            },
-                            allowDelete = true,
-                            modifier =
-                                Modifier
-                                    .onFocusChanged {
-                                        if (it.isFocused) focusedIndex = index
-                                    }.focusRequester(focusRequesters[index]),
-                        )
-                    }
-                    // Add Server card - always rightmost
-                    item {
-                        AddServerCard(
-                            onClick = { showAddServer = true },
-                            modifier =
-                                Modifier
-                                    .onFocusChanged {
-                                        if (it.isFocused) focusedIndex = -1
-                                    }.focusRequester(focusRequesters.last()),
-                        )
-                    }
-                }
-            }
-            // Non-focusable spacer to mirror the space occupied by the "Switch Servers" button
-            Spacer(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                // approximate TV button height
+            SetupHeader(
+                title = "Choose a Server",
+                subtitle = "Glassfin plays from your Jellyfin server.",
+                modifier = Modifier.padding(bottom = 64.ap),
             )
+            LaunchedEffect(state.loading) {
+                if (state.loading == LoadingState.Success) focusRequesters.firstOrNull()?.tryRequestFocus()
+            }
+            LazyColumn(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.ap),
+                contentPadding = PaddingValues(vertical = 12.ap),
+                modifier = Modifier.heightIn(max = 560.ap).focusGroup(),
+            ) {
+                itemsIndexed(state.servers) { index, server ->
+                    val status = server.status
+                    SetupRow(
+                        title = server.server.name?.ifBlank { null } ?: server.server.url,
+                        subtitle = server.server.url,
+                        busy = status == ServerConnectionStatus.Pending,
+                        trailing =
+                            when (status) {
+                                is ServerConnectionStatus.Success -> status.systemInfo.version?.let { "Jellyfin $it" }
+                                is ServerConnectionStatus.Error -> "Can't Connect"
+                                ServerConnectionStatus.Pending -> null
+                            },
+                        trailingColor = if (status is ServerConnectionStatus.Error) Color(0xFFFF453A) else null,
+                        onClick = {
+                            when (status) {
+                                is ServerConnectionStatus.Success -> viewModel.switchServer(server.server)
+                                ServerConnectionStatus.Pending -> Unit
+                                is ServerConnectionStatus.Error -> viewModel.testServer(server.server)
+                            }
+                        },
+                        onLongClick = { showDeleteDialog = server.server },
+                        onFocus = { focusedIndex = index },
+                        focusRequester = focusRequesters[index],
+                    )
+                }
+                item {
+                    SetupRow(
+                        title = "Add Server…",
+                        onClick = { showAddServer = true },
+                        onFocus = { focusedIndex = -1 },
+                        focusRequester = focusRequesters.last(),
+                    )
+                }
+            }
         }
 
         val errorMessage =
@@ -226,17 +168,11 @@ private fun SwitchServerContentInternal(
                 val server = state.servers.getOrNull(focusedIndex)
                 serverErrorMessage(server, resources)
             }
-        AnimatedContent(
-            targetState = errorMessage,
-            transitionSpec = {
-                slideInVertically { it / 2 } togetherWith slideOutVertically { it }
-            },
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter),
-        ) { message ->
-            SwitchErrorMessage(message ?: "")
+        errorMessage?.let {
+            SetupText(
+                text = it,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 120.ap),
+            )
         }
 
         // Delete server dialog
@@ -323,149 +259,109 @@ private fun AddServerDialog(
             buttonFocusRequester.tryRequestFocus()
         }
     }
+    // Servers arrive a moment after the sheet opens, with focus already on Enter Address: move
+    // it up to the first one found, as tvOS lists what it finds above the manual option.
+    val anyFound = state.discoveredServers.isNotEmpty()
+    LaunchedEffect(anyFound) {
+        if (anyFound && !showEnterAddress) {
+            androidx.compose.runtime.withFrameNanos { }
+            buttonFocusRequester.tryRequestFocus()
+        }
+    }
 
-    BasicDialog(
-        onDismissRequest = {
-            showEnterAddress = false
-            viewModel.clearAddServerState()
-            onDismissRequest.invoke()
-        },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        elevation = 10.dp,
+    val dismiss = {
+        showEnterAddress = false
+        viewModel.clearAddServerState()
+        onDismissRequest.invoke()
+    }
+    // Glassfin: tvOS's setup step — servers found on the network as rows, or an address field.
+    GlassSetupSheet(
+        title = "Add Server",
+        subtitle = if (showEnterAddress) "Enter the address of your Jellyfin server." else "Servers found on your network",
+        onDismissRequest = dismiss,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier =
-                Modifier
-                    .padding(16.dp)
-                    .fillMaxWidth(.4f),
-        ) {
-            if (!showEnterAddress) {
-                // Show discovered servers first
-                Text(
-                    text = stringResource(R.string.discovered_servers),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-
-                if (state.discoveredServers.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.searching),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                } else {
-                    LazyColumn(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 300.dp),
-                    ) {
-                        items(
-                            state.discoveredServers.size,
-                            key = { state.discoveredServers[it].url },
-                        ) { index ->
-                            val server = state.discoveredServers[index]
-                            val focusRequester = remember { FocusRequester() }
-                            LaunchedEffect(Unit) { if (index == 0) focusRequester.tryRequestFocus() }
-
-                            ListItem(
-                                enabled = true,
-                                selected = false,
-                                headlineContent = {
-                                    Text(
-                                        text =
-                                            server.name?.ifBlank { null }
-                                                ?: server.url,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                    )
-                                },
-                                supportingContent = {
-                                    Text(
-                                        text = server.url,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                },
-                                onClick = {
-                                    viewModel.addServer(server.url, showToast = true)
-                                },
-                                modifier = Modifier.focusRequester(focusRequester),
-                            )
-                        }
-                    }
-                }
-
-                TextButton(
-                    onClick = {
-                        showEnterAddress = true
-                    },
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
+        if (!showEnterAddress) {
+            if (state.discoveredServers.isEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Text(text = stringResource(R.string.enter_server_address))
+                    GlassSpinner(sizePx = 40)
+                    SetupText("Looking for servers…")
                 }
             } else {
-                // Show enter server address form
-                val addServerState = state.addServerState
-                var url by remember { mutableStateOf("") }
-                val submit = {
-                    viewModel.addServer(url, showToast = false)
-                }
-                val textBoxFocusRequester = remember { FocusRequester() }
-
-                LaunchedEffect(Unit) {
-                    textBoxFocusRequester.tryRequestFocus()
-                }
-                LaunchedEffect(url) {
-                    viewModel.clearAddServerState()
-                }
-
-                Text(
-                    text = stringResource(R.string.enter_server_url),
-                )
-                EditTextBox(
-                    value = url,
-                    onValueChange = { url = it },
-                    keyboardOptions =
-                        KeyboardOptions(
-                            capitalization = KeyboardCapitalization.None,
-                            autoCorrectEnabled = false,
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Go,
-                        ),
-                    keyboardActions =
-                        KeyboardActions(
-                            onGo = { submit.invoke() },
-                        ),
-                    modifier =
-                        Modifier
-                            .testTag("server_url_text")
-                            .focusRequester(textBoxFocusRequester)
-                            .fillMaxWidth(),
-                )
-                when (val st = addServerState) {
-                    is LoadingState.Error -> {
-                        Text(
-                            text =
-                                st.message ?: st.exception?.localizedMessage
-                                    ?: "An error occurred",
-                            color = MaterialTheme.colorScheme.error,
+                LazyColumn(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.ap),
+                    contentPadding = PaddingValues(vertical = 12.ap),
+                    modifier = Modifier.heightIn(max = 420.ap),
+                ) {
+                    items(
+                        state.discoveredServers.size,
+                        key = { state.discoveredServers[it].url },
+                    ) { index ->
+                        val server = state.discoveredServers[index]
+                        SetupRow(
+                            title = server.name?.ifBlank { null } ?: server.url,
+                            subtitle = server.url,
+                            onClick = { viewModel.addServer(server.url, showToast = true) },
+                            focusRequester = if (index == 0) buttonFocusRequester else null,
                         )
                     }
-
-                    else -> {}
                 }
-                TextButton(
+            }
+            SetupRow(
+                title = "Enter Address…",
+                onClick = { showEnterAddress = true },
+                focusRequester = if (state.discoveredServers.isEmpty()) buttonFocusRequester else null,
+            )
+        } else {
+            val addServerState = state.addServerState
+            var url by remember { mutableStateOf("") }
+            val submit = {
+                viewModel.addServer(url, showToast = false)
+            }
+            val textBoxFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                textBoxFocusRequester.tryRequestFocus()
+            }
+            LaunchedEffect(url) {
+                viewModel.clearAddServerState()
+            }
+            GlassTextField(
+                value = url,
+                onValueChange = { url = it },
+                placeholder = "http://jellyfin.local:8096",
+                isError = addServerState is LoadingState.Error,
+                focusRequester = textBoxFocusRequester,
+                keyboardOptions =
+                    KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Go,
+                    ),
+                keyboardActions = KeyboardActions(onGo = { submit.invoke() }),
+                modifier = Modifier.testTag("server_url_text"),
+            )
+            when (val st = addServerState) {
+                is LoadingState.Error -> {
+                    SetupText(
+                        text = st.message ?: st.exception?.localizedMessage ?: "An error occurred",
+                        color = Color(0xFFFF453A),
+                    )
+                }
+
+                else -> {}
+            }
+            if (addServerState == LoadingState.Loading) {
+                GlassSpinner(sizePx = 48)
+            } else {
+                GlassButton(
+                    text = "Connect",
                     onClick = { submit.invoke() },
                     enabled = url.isNotNullOrBlank() && addServerState == LoadingState.Pending,
-                    modifier = Modifier,
-                ) {
-                    if (addServerState == LoadingState.Loading) {
-                        CircularProgress(Modifier.size(32.dp))
-                    } else {
-                        Text(text = stringResource(R.string.submit))
-                    }
-                }
+                )
             }
         }
     }

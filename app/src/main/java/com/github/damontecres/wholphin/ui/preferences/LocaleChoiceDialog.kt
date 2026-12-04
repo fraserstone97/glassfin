@@ -1,9 +1,10 @@
 package com.github.damontecres.wholphin.ui.preferences
 
+import androidx.compose.ui.Alignment
+import com.github.damontecres.wholphin.ui.glass.GlassMenuDialog
 import android.content.Context
 import android.content.res.XmlResourceParser
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -13,15 +14,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ServerRepository
-import com.github.damontecres.wholphin.ui.components.BasicDialog
 import com.github.damontecres.wholphin.ui.components.DialogItem
 import com.github.damontecres.wholphin.ui.components.DialogPopupContent
 import com.github.damontecres.wholphin.ui.components.ErrorMessage
@@ -140,11 +138,13 @@ fun LocaleChoiceDialog(
     viewModel: LocaleChoiceViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
-    BasicDialog(
+    // Glassfin: the language list is itself a glass menu, so no second panel around it.
+    GlassMenuDialog(
         onDismissRequest = onDismissRequest,
-        properties = DialogProperties(),
+        alignment = Alignment.Center,
+        dim = 0.3f,
     ) {
-        Box(Modifier.padding(24.dp)) {
+        Box {
             when (val st = state.loading) {
                 is LoadingState.Error -> {
                     ErrorMessage(st)

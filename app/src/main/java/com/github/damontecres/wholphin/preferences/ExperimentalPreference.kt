@@ -40,7 +40,8 @@ object ExperimentalPreference {
     val PreferDolbyVisionOverHdr10Plus =
         AppSwitchPreference<AppPreferences>(
             title = R.string.prefer_dovi_over_hdr10_plus,
-            defaultValue = false,
+            // Glassfin: on, for MediaTek TV decoders (see Hdr10PlusSeiFilter)
+            defaultValue = true,
             getter = { it.experimentalPreferences.preferDolbyVisionOverHdr10Plus },
             setter = { prefs, value ->
                 prefs.updateExperimentalPreferences { preferDolbyVisionOverHdr10Plus = value }
@@ -51,7 +52,8 @@ object ExperimentalPreference {
     val ConvertDolbyVisionProfile7 =
         AppSwitchPreference<AppPreferences>(
             title = R.string.convert_dovi_profile_7,
-            defaultValue = false,
+            // Glassfin: on; it only acts on devices that decode profile 8 but not profile 7
+            defaultValue = true,
             getter = { it.experimentalPreferences.convertDolbyVisionProfile7 },
             setter = { prefs, value ->
                 prefs.updateExperimentalPreferences { convertDolbyVisionProfile7 = value }

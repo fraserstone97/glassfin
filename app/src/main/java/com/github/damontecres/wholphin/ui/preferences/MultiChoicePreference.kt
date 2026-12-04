@@ -1,19 +1,15 @@
 package com.github.damontecres.wholphin.ui.preferences
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
+import com.github.damontecres.wholphin.ui.glass.settings.GlassChoicePage
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.tv.material3.Switch
 import androidx.tv.material3.Text
-import com.github.damontecres.wholphin.ui.components.DialogItem
-import com.github.damontecres.wholphin.ui.components.DialogParams
-import com.github.damontecres.wholphin.ui.components.DialogPopup
 
 @Composable
 fun <T> MultiChoicePreference(
@@ -26,6 +22,8 @@ fun <T> MultiChoicePreference(
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     valueDisplay: @Composable (index: Int, item: T) -> Unit = { _, item -> Text(item.toString()) },
     subtitleDisplay: @Composable (index: Int, item: T) -> Unit = { _, item -> },
+    optionLabel: (Int, T) -> String = { _, item -> item.toString() },
+    optionSubtitle: @Composable (Int) -> String? = { null },
 ) {
 //    val values = stringArrayResource(preference.displayValues).toList()
 //    val summary =
@@ -47,49 +45,26 @@ fun <T> MultiChoicePreference(
         onValueChange.invoke(selectedValues.toList())
     }
 
-    var dialogParams by remember { mutableStateOf<DialogParams?>(null) }
-
+    // Glassfin: the options open as their own Settings page; each ticks and unticks in place.
+    var open by remember { mutableStateOf(false) }
     ClickPreference(
         title = title,
         summary = summary,
-        onClick = {
-            dialogParams =
-                DialogParams(
-                    title = title,
-                    fromLongClick = false,
-                    items =
-                        possibleValues.mapIndexed { index, item ->
-                            DialogItem(
-                                headlineContent = { valueDisplay.invoke(index, item) },
-                                supportingContent = { subtitleDisplay.invoke(index, item) },
-                                trailingContent = {
-                                    Switch(
-                                        checked = selectedValues.contains(item),
-                                        onCheckedChange = {
-                                            onClick.invoke(item)
-                                        },
-                                    )
-                                },
-                                onClick = {
-                                    onClick.invoke(item)
-                                },
-                            )
-                        },
-                )
-        },
+        onClick = { open = true },
         interactionSource = interactionSource,
         modifier = modifier,
+        chevron = true,
     )
-    AnimatedVisibility(dialogParams != null) {
-        dialogParams?.let {
-            DialogPopup(
-                showDialog = true,
-                title = it.title,
-                dialogItems = it.items,
-                onDismissRequest = { dialogParams = null },
-                waitToLoad = false,
-                dismissOnClick = false,
-            )
-        }
+    if (open) {
+        GlassChoicePage(
+            title = title,
+            count = possibleValues.size,
+            label = { optionLabel(it, possibleValues[it]) },
+            subtitle = { optionSubtitle(it) },
+            isSelected = { selectedValues.contains(possibleValues[it]) },
+            onSelect = { onClick.invoke(possibleValues[it]) },
+            onDismiss = { open = false },
+            multi = true,
+        )
     }
 }

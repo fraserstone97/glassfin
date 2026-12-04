@@ -18,6 +18,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -35,11 +39,16 @@ import com.github.damontecres.wholphin.preferences.get
 import com.github.damontecres.wholphin.services.hilt.AuthOkHttpClient
 import com.github.damontecres.wholphin.util.BitstreamFilter
 import com.github.damontecres.wholphin.util.BitstreamFilteringCodecAdapterFactory
+import com.github.damontecres.wholphin.util.DolbyVisionHintVideoRenderer
 import com.github.damontecres.wholphin.util.DolbyVisionProfile7Conversion
 import com.github.damontecres.wholphin.util.DolbyVisionProfile7ExtractorsFactory
 import com.github.damontecres.wholphin.util.DolbyVisionProfile7Filter
 import com.github.damontecres.wholphin.util.Hdr10PlusMaskingFilter
+import com.github.damontecres.wholphin.util.HlsCopyOnlyDataSource
 import com.github.damontecres.wholphin.util.WholphinDispatchers
+import com.github.damontecres.wholphin.util.audio.GlassfinMixAudioSink
+import com.github.damontecres.wholphin.util.audio.InAppStereoMix
+import com.github.damontecres.wholphin.util.audio.MpvStereoMix
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -75,6 +84,7 @@ class PlayerFactory
             appPreferences: AppPreferences,
         ): PlayerCreation {
             val prefs = appPreferences.playbackPreferences
+            InAppStereoMix.enhanceDialogue = !prefs.overrides.plainStereoMix
             withContext(WholphinDispatchers.Main) {
                 if (currentPlayer?.isReleased == false) {
                     Timber.w("Player was not released before trying to create a new one!")
@@ -89,7 +99,14 @@ class PlayerFactory
                     -> {
                         val enableHardwareDecoding = prefs.mpvOptions.enableHardwareDecoding
                         val useGpuNext = prefs.mpvOptions.useGpuNext
-                        MpvPlayer(context, enableHardwareDecoding, useGpuNext)
+                        MpvPlayer(context, enableHardwareDecoding, useGpuNext).also {
+                            // Glassfin: MPV plays the file itself, so it mixes the sound too
+                            if (prefs.overrides.downmixStereo && !prefs.overrides.serverStereoMix) {
+                                MpvStereoMix.attach()
+                            } else {
+                                MpvStereoMix.detach()
+                            }
+                        }
                     }
 
                     PlayerBackend.EXO_PLAYER,
@@ -108,10 +125,11 @@ class PlayerFactory
                                 deviceProfileService.mediaCodecCapabilitiesTest,
                             )
                         Timber.v(
-                            "extensions=%s, assPlaybackMode=%s, convertDolbyVisionProfile7=%s",
+                            "extensions=%s, assPlaybackMode=%s, convertDolbyVisionProfile7=%s, stereoMix=%s",
                             extensions,
                             prefs.overrides.assPlaybackMode,
                             convertDolbyVisionProfile7,
+                            InAppStereoMix.isActive(prefs.overrides),
                         )
                         val rendererMode =
                             when (extensions) {
@@ -120,19 +138,22 @@ class PlayerFactory
                                 MediaExtensionStatus.MES_DISABLED -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
                                 else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                             }
-                        val dataSourceFactory = DefaultDataSource.Factory(context)
+                        // Glassfin: HLS master playlists lose the server's SDR re-encode variants.
+                        val dataSourceFactory = HlsCopyOnlyDataSource.Factory(DefaultDataSource.Factory(context))
                         val extractorsFactory = createExtractorsFactory()
 
                         // Applied outermost so that a profile 7 track is advertised as 8.1 whichever
                         // extractor, media3's own or libass's Matroska replacement, produced it
                         fun ExtractorsFactory.forDolbyVision(): ExtractorsFactory =
                             if (convertDolbyVisionProfile7) DolbyVisionProfile7ExtractorsFactory(this) else this
+                        val stereoMix = InAppStereoMix.isActive(prefs.overrides)
                         var renderersFactory: RenderersFactory =
                             WholphinRenderersFactory(
                                 context,
                                 decodeAv1,
                                 preferDolbyVision,
                                 convertDolbyVisionProfile7,
+                                stereoMix,
                             ).setEnableDecoderFallback(true)
                                 .setExtensionRendererMode(rendererMode)
 
@@ -308,13 +329,81 @@ data class PlayerCreation(
     val assHandler: AssHandler? = null,
 )
 
+/**
+ * Glassfin: the TV's audio buffer sized for normal speed. With speed changes handed to the TV
+ * (needed for float output), media3 sizes the buffer for 8x speed, about 4 s, which delays
+ * Enhance Dialogue switches and the sound after a seek by as much. At 2x this still holds
+ * about 0.4 s.
+ */
+private object NormalSpeedBufferSize : DefaultAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()) {
+    override fun getBufferSizeInBytes(
+        minBufferSizeInBytes: Int,
+        encoding: Int,
+        outputMode: Int,
+        pcmFrameSize: Int,
+        sampleRate: Int,
+        bitrate: Int,
+        maxAudioTrackPlaybackSpeed: Double,
+    ): Int = super.getBufferSizeInBytes(minBufferSizeInBytes, encoding, outputMode, pcmFrameSize, sampleRate, bitrate, 1.0)
+}
+
 // Code is adapted from https://github.com/androidx/media/blob/release/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/DefaultRenderersFactory.java#L436
 class WholphinRenderersFactory(
     context: Context,
     private val av1Enabled: Boolean,
     private val preferDolbyVisionOverHdr10Plus: Boolean = false,
     private val convertDolbyVisionProfile7: Boolean = false,
+    private val stereoMix: Boolean = false,
 ) : DefaultRenderersFactory(context) {
+    /**
+     * Glassfin: with the in-app stereo mix, sound is decoded here (FFmpeg first, so every format
+     * decodes the same way) and mixed by [GlassfinMixAudioSink] in float.
+     */
+    override fun buildAudioSink(
+        context: Context,
+        enableFloatOutput: Boolean,
+        enableAudioOutputPlaybackParams: Boolean,
+    ): AudioSink? {
+        if (!stereoMix) return super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
+        val sink =
+            DefaultAudioSink
+                .Builder(context)
+                .setEnableFloatOutput(true)
+                // Float output skips media3's own speed processor: let the TV change speed
+                .setEnableAudioOutputPlaybackParameters(true)
+                .setAudioTrackBufferSizeProvider(NormalSpeedBufferSize)
+                .build()
+        return GlassfinMixAudioSink(sink, enabled = true)
+    }
+
+    override fun buildAudioRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        audioSink: AudioSink,
+        eventHandler: Handler,
+        eventListener: AudioRendererEventListener,
+        out: ArrayList<Renderer>,
+    ) {
+        val mode =
+            if (stereoMix && extensionRendererMode != EXTENSION_RENDERER_MODE_OFF) {
+                EXTENSION_RENDERER_MODE_PREFER
+            } else {
+                extensionRendererMode
+            }
+        super.buildAudioRenderers(
+            context,
+            mode,
+            mediaCodecSelector,
+            enableDecoderFallback,
+            audioSink,
+            eventHandler,
+            eventListener,
+            out,
+        )
+    }
+
     @OptIn(ExperimentalApi::class)
     override fun buildVideoRenderers(
         context: Context,
@@ -357,7 +446,8 @@ class WholphinRenderersFactory(
                     false,
                 )
         }
-        out.add(videoRendererBuilder.build())
+        // Glassfin: streamed Dolby Vision is relabelled from the media item's hint, see DolbyVisionHint
+        out.add(DolbyVisionHintVideoRenderer(videoRendererBuilder, context, convertDolbyVisionProfile7))
 
         if (extensionRendererMode == EXTENSION_RENDERER_MODE_OFF) {
             return

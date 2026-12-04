@@ -108,6 +108,7 @@ fun <T> ComposablePreference(
                 summary = preference.summary(context, value),
                 interactionSource = interactionSource,
                 modifier = modifier,
+                chevron = true,
             )
         }
 
@@ -163,6 +164,7 @@ fun <T> ComposablePreference(
                         ?: preference.summary?.let { stringResource(it) },
                 interactionSource = interactionSource,
                 modifier = modifier,
+                chevron = true,
             )
         }
 
@@ -193,7 +195,7 @@ fun <T> ComposablePreference(
                             Text(text = it)
                         }
                     }
-                },
+                },                optionSubtitle = { index -> subtitles?.getOrNull(index)?.takeIf { it.isNotNullOrBlank() } },
             )
         }
 
@@ -222,7 +224,8 @@ fun <T> ComposablePreference(
                 },
                 subtitleDisplay = { index, _ ->
                     subtitles?.getOrNull(index)?.let { Text(it) }
-                },
+                },                optionLabel = { index, _ -> values[index] },
+                optionSubtitle = { index -> subtitles?.getOrNull(index) },
             )
         }
 

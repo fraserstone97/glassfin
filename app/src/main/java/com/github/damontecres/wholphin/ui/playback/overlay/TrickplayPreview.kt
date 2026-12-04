@@ -1,22 +1,19 @@
 package com.github.damontecres.wholphin.ui.playback.overlay
 
-import androidx.compose.foundation.background
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.semibold
+import com.github.damontecres.wholphin.ui.glass.GlassType
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.unit.dp
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
-import com.github.damontecres.wholphin.ui.formatDuration
 import org.jellyfin.sdk.model.api.TrickplayInfo
-import kotlin.time.Duration.Companion.seconds
 
 @Composable
 fun TrickplayPreview(
@@ -26,7 +23,7 @@ fun TrickplayPreview(
     modifier: Modifier = Modifier,
 ) {
     Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.ap),
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier,
     ) {
@@ -47,17 +44,11 @@ fun TrickplayPreview(
         }
         val resources = LocalResources.current
         val seekProgressSec = seekProgressMs / 1000L
-        val seekText = remember(seekProgressSec) { resources.formatDuration(seekProgressSec.seconds) }
-        Text(
+        val seekText = remember(seekProgressSec) { clockTime(seekProgressSec * 1000) }
+        BasicText(
             text = seekText,
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.labelLarge,
-            modifier =
-                Modifier
-                    .background(
-                        Color.Black.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(4.dp),
-                    ).padding(horizontal = 8.dp, vertical = 4.dp),
+            style = GlassType.Headline.semibold.copy(shadow = Shadow(Color.Black.copy(alpha = 0.5f), blurRadius = 8f)),
+            color = { Color.White },
         )
     }
 }

@@ -32,6 +32,9 @@ import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Glassfin: pages draw their own art, so the shared backdrop is never filled. */
+private const val GLASSFIN_OWN_ART = true
+
 /**
  * Stores state for the backdrop of the app shown on non-full screen pages
  *
@@ -77,6 +80,12 @@ class BackdropService
             itemId: String,
             imageUrl: String?,
         ) = withContext(WholphinDispatchers.IO) {
+            // Glassfin: pages draw their own art (Apple's TV app has no focus-driven backdrop),
+            // so the shared one stays empty and nothing is fetched for it.
+            if (GLASSFIN_OWN_ART) {
+                _backdropFlow.update { BackdropResult.NONE }
+                return@withContext
+            }
             if (backdropFlow.firstOrNull()?.imageUrl != imageUrl || imageUrl == null) {
                 _backdropFlow.update {
                     it.copy(

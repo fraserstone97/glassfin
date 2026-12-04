@@ -1,29 +1,34 @@
 package com.github.damontecres.wholphin.ui.preferences
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.ProvideTextStyle
-import androidx.tv.material3.contentColorFor
 import com.github.damontecres.wholphin.preferences.AppSliderPreference
 import com.github.damontecres.wholphin.ui.components.SliderBar
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.style.TextOverflow
+import com.github.damontecres.wholphin.ui.components.SliderColors
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
+import com.github.damontecres.wholphin.ui.glass.GlassType
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.contentColor
+import com.github.damontecres.wholphin.ui.glass.glassBody
+import com.github.damontecres.wholphin.ui.glass.lerpColor
+import com.github.damontecres.wholphin.ui.glass.regular
+import com.github.damontecres.wholphin.ui.glass.settings.LocalSettingsPane
+import com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout
+import com.github.damontecres.wholphin.ui.glass.settings.rememberFocusStateFrom
 
 @Composable
 fun SliderPreference(
@@ -37,54 +42,70 @@ fun SliderPreference(
     summaryBelow: Boolean = false,
     additionalSummary: @Composable (ColumnScope.() -> Unit)? = null,
 ) {
-    val focused = interactionSource.collectIsFocusedAsState().value
-    val background =
-        if (focused) {
-            MaterialTheme.colorScheme.inverseSurface
-        } else {
-            Color.Unspecified
-        }
-    val contentColor = contentColorFor(background)
+    // Glassfin: a Settings row with the slider under its title. The slider takes focus itself;
+    // the row's plate follows it.
+    val state = rememberFocusStateFrom(interactionSource)
+    val focused = state.isFocused
+    val pane = LocalSettingsPane.current
+    LaunchedEffect(focused) { if (focused) pane?.description = null }
+    val contentColor = if (focused) Color.Black else Color.White
+    val sliderColors =
+        SliderColors(
+            activeFocused = Color(0xFF1C1C1E),
+            activeUnfocused = Color.White.copy(alpha = 0.9f),
+            inactiveFocused = Color.Black.copy(alpha = 0.18f),
+            inactiveUnfocused = Color.White.copy(alpha = 0.25f),
+        )
 
     Column(
-        verticalArrangement = Arrangement.SpaceEvenly,
+        verticalArrangement = Arrangement.spacedBy(10.ap),
         modifier =
             modifier
-                .defaultMinSize(minHeight = 72.dp)
+                .padding(horizontal = SettingsLayout.GROW.ap)
                 .fillMaxWidth()
-                .background(background, shape = RoundedCornerShape(8.dp))
-                .padding(PaddingValues(horizontal = 16.dp, vertical = 12.dp)),
+                .glassBody(state, GlassStyle.Glass, SettingsLayout.ROW_H / 2f, growPx = SettingsLayout.GROW.toFloat(), plateColor = Color(0xFFFCFCFC))
+                .padding(horizontal = 32.ap, vertical = 18.ap),
     ) {
-        PreferenceTitle(title, color = contentColor, modifier = Modifier.padding(bottom = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.ap)) {
+            BasicText(
+                text = title,
+                style = GlassType.Headline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = { state.contentColor() },
+                modifier = Modifier.weight(1f),
+            )
+            if (!summaryBelow && summary != null) {
+                BasicText(
+                    text = summary,
+                    style = GlassType.Headline.regular,
+                    maxLines = 1,
+                    color = { lerpColor(Color.White.copy(alpha = 0.5f), Color(0xFF8E8E93), state.focus) },
+                )
+            }
+        }
 
         ProvideTextStyle(PreferenceSummaryStyle.copy(color = contentColor)) {
             additionalSummary?.invoke(this)
         }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier =
-                Modifier
-                    .fillMaxSize(),
-        ) {
-            SliderBar(
-                value = value,
-                min = preference.min,
-                max = preference.max,
-                interval = preference.interval,
-                onChange = onChange,
-                enableWrapAround = false,
-                interactionSource = interactionSource,
-                modifier = Modifier.weight(1f),
+        SliderBar(
+            value = value,
+            min = preference.min,
+            max = preference.max,
+            interval = preference.interval,
+            onChange = onChange,
+            enableWrapAround = false,
+            interactionSource = interactionSource,
+            colors = sliderColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (summaryBelow && summary != null) {
+            BasicText(
+                text = summary,
+                style = GlassType.Body.regular,
+                color = { lerpColor(Color.White.copy(alpha = 0.6f), Color(0xFF8E8E93), state.focus) },
             )
-
-            if (!summaryBelow) {
-                PreferenceSummary(summary, color = contentColor)
-            }
-        }
-        if (summaryBelow) {
-            PreferenceSummary(summary, color = contentColor)
         }
     }
 }

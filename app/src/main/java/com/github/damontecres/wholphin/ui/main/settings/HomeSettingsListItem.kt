@@ -13,17 +13,19 @@ import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.ListItemBorder
 import androidx.tv.material3.ListItemColors
 import androidx.tv.material3.ListItemDefaults
 import androidx.tv.material3.ListItemGlow
 import androidx.tv.material3.ListItemScale
 import androidx.tv.material3.ListItemShape
-import com.github.damontecres.wholphin.ui.preferences.PreferenceTitle
 
+/**
+ * A row in the Customise Home panel. Glassfin: the glass menu row (white plate, dark ink on focus)
+ * in place of Wholphin's list item; the Material styling parameters are kept for callers and
+ * ignored.
+ */
 @Composable
-@NonRestartableComposable
 fun HomeSettingsListItem(
     selected: Boolean,
     onClick: () -> Unit,
@@ -42,35 +44,32 @@ fun HomeSettingsListItem(
     border: ListItemBorder = ListItemDefaults.border(),
     glow: ListItemGlow = ListItemDefaults.glow(),
     interactionSource: MutableInteractionSource? = null,
-) = ListItem(
-    selected = selected,
-    onClick = onClick,
-    headlineContent = {
-        PreferenceTitle(headlineText)
-    },
-    modifier = modifier,
-    enabled = enabled,
-    onLongClick = onLongClick,
-    overlineContent = overlineContent,
-    supportingContent = supportingContent,
-    leadingContent = leadingContent,
-    trailingContent = trailingContent,
-    tonalElevation = tonalElevation,
-    shape = shape,
-    colors = colors,
-    scale = scale,
-    border = border,
-    glow = glow,
-    interactionSource = interactionSource,
-)
+) {
+    com.github.damontecres.wholphin.ui.glass.GlassMenuSlotRow(
+        onClick = onClick,
+        headline = {
+            androidx.tv.material3.Text(
+                text = headlineText,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+        },
+        modifier = modifier,
+        enabled = enabled,
+        leading = leadingContent,
+        overline = overlineContent,
+        supporting = supportingContent,
+        trailing = trailingContent,
+    )
+}
 
 @Composable
 @NonRestartableComposable
 fun HomeSettingsLazyColumn(
     modifier: Modifier = Modifier,
     state: LazyListState = rememberLazyListState(),
-    contentPadding: PaddingValues = PaddingValues(8.dp),
-    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(0.dp),
+    contentPadding: PaddingValues = PaddingValues(vertical = 8.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(4.dp),
     content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(

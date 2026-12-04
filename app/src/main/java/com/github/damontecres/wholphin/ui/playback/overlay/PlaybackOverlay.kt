@@ -1,14 +1,15 @@
 package com.github.damontecres.wholphin.ui.playback.overlay
 
+import com.github.damontecres.wholphin.ui.glass.ap
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOut
@@ -17,7 +18,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,23 +43,18 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
-import coil3.compose.AsyncImage
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Chapter
 import com.github.damontecres.wholphin.data.model.PlaylistItem
 import com.github.damontecres.wholphin.ui.AppColors
-import com.github.damontecres.wholphin.ui.LocalImageUrlService
 import com.github.damontecres.wholphin.ui.components.TimeDisplay
-import com.github.damontecres.wholphin.ui.isNotNullOrBlank
 import com.github.damontecres.wholphin.ui.playback.AnalyticsState
 import com.github.damontecres.wholphin.ui.playback.ControllerViewState
 import com.github.damontecres.wholphin.ui.playback.CurrentPlayback
 import com.github.damontecres.wholphin.ui.playback.PlaybackDialogType
-import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.MediaSegmentDto
 import org.jellyfin.sdk.model.api.TrickplayInfo
 import kotlin.time.Duration
@@ -102,44 +97,43 @@ fun PlaybackOverlay(
 
     val density = LocalDensity.current
 
-    val titleHeight =
-        remember(item?.title, density) {
-            if (item?.title.isNotNullOrBlank()) with(density) { titleTextSize.toDp() } else 0.dp
-        }
-    val subtitleHeight =
-        remember(item?.subtitleLong, density) {
-            if (item?.subtitleLong.isNotNullOrBlank()) with(density) { subtitleTextSize.toDp() } else 0.dp
-        }
+    // Glassfin: where the scrub bar's top sits, from the overlay's bottom, for the preview picture.
+    var overlayBottomPx by remember { mutableFloatStateOf(0f) }
+    var barTopPx by remember { mutableFloatStateOf(0f) }
 
     // This will be calculated after composition
     var controllerHeight by remember { mutableStateOf(0.dp) }
     var state by remember(controllerViewState.controlsVisible) {
         mutableStateOf(if (controllerViewState.controlsVisible) OverlayViewState.CONTROLLER else OverlayViewState.HIDDEN)
     }
+    // The tvOS staged entry plays when the controls appear, not when coming back from a row.
+    var staged by remember(controllerViewState.controlsVisible) { mutableStateOf(true) }
     val onChangeState = { newState: OverlayViewState ->
+        staged = false
         state = newState
     }
 
     Box(
-        modifier = modifier,
+        modifier =
+            modifier.onGloballyPositioned {
+                overlayBottomPx = it.positionInRoot().y + it.size.height
+            },
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
             visible = controllerViewState.controlsVisible && !showDebugInfo,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(400)),
+            exit = fadeOut(tween(300)),
             modifier = Modifier.matchParentSize(),
         ) {
-            // Background scrim for OSD readability
+            // Glassfin: tvOS's dimming rises from the bottom and leaves the picture above clear.
             val scrimBrush =
                 remember {
                     Brush.verticalGradient(
-                        colors =
-                            listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.5f),
-                                Color.Black.copy(alpha = 0.80f),
-                            ),
+                        0f to Color.Transparent,
+                        0.42f to Color.Transparent,
+                        0.7f to Color.Black.copy(alpha = 0.32f),
+                        1f to Color.Black.copy(alpha = 0.72f),
                     )
                 }
             Box(
@@ -154,7 +148,10 @@ fun PlaybackOverlay(
             targetState = state,
             label = "controls transition",
             transitionSpec = {
-                if (targetState.ordinal > initialState.ordinal) {
+                if (initialState == OverlayViewState.HIDDEN || targetState == OverlayViewState.HIDDEN) {
+                    // The controller stages its own entry; leaving is a plain fade.
+                    fadeIn(tween(1)).togetherWith(fadeOut(tween(300)))
+                } else if (targetState.ordinal > initialState.ordinal) {
                     // Moving down, so move content up
                     (slideInVertically { it / 2 } + fadeIn()).togetherWith(slideOutVertically { -it / 2 } + fadeOut())
                 } else {
@@ -206,9 +203,14 @@ fun PlaybackOverlay(
                         },
                         currentSegment = currentSegment,
                         onChangeState = onChangeState,
+                        staged = staged,
+                        hasChapters = chapters.isNotEmpty(),
+                        barModifier =
+                            Modifier.onGloballyPositioned {
+                                barTopPx = it.positionInRoot().y
+                            },
                         modifier =
                             Modifier
-                                .padding(bottom = 8.dp)
                                 .onGloballyPositioned {
                                     controllerHeight = with(density) { it.size.height.toDp() }
                                 },
@@ -224,10 +226,7 @@ fun PlaybackOverlay(
                             chapters = chapters,
                             hasNext = nextEnabled,
                             onChangeState = onChangeState,
-                            modifier =
-                                Modifier
-                                    .padding(horizontal = 8.dp)
-                                    .fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -247,10 +246,7 @@ fun PlaybackOverlay(
                                 },
                             onChangeState = onChangeState,
                             onClickPlaylist = onClickPlaylist,
-                            modifier =
-                                Modifier
-                                    .padding(8.dp)
-                                    .fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -258,33 +254,28 @@ fun PlaybackOverlay(
         }
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            // Trickplay
+            // Trickplay: the preview picture rides above the playhead while scrubbing.
             AnimatedVisibility(
                 visible = controllerViewState.controlsVisible && seekProgressPercent >= 0 && seekBarFocused,
-                enter =
-                    expandVertically(
-                        spring(
-                            stiffness = Spring.StiffnessMedium,
-                            visibilityThreshold = IntSize.VisibilityThreshold,
-                        ),
-                    ) + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
+                enter = fadeIn(tween(200)) + scaleIn(tween(250), initialScale = 0.92f),
+                exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.96f),
+                modifier = Modifier.matchParentSize(),
             ) {
+                val barFromBottom = with(density) { (overlayBottomPx - barTopPx).coerceAtLeast(0f).toDp() }
                 Box(
                     modifier =
                         Modifier
-                            .align(Alignment.Center)
-                            .fillMaxWidth(.95f),
+                            .fillMaxSize()
+                            .padding(horizontal = 80.ap),
                 ) {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier =
                             Modifier
                                 .align(Alignment.BottomStart)
                                 .offsetByPercent(
                                     xPercentage = seekProgressPercent.coerceIn(0f, 1f),
-                                ).padding(bottom = controllerHeight - titleHeight - subtitleHeight),
+                                ).padding(bottom = barFromBottom + 28.ap),
                     ) {
                         TrickplayPreview(
                             seekProgressMs = seekProgressMs,
@@ -296,26 +287,7 @@ fun PlaybackOverlay(
             }
         }
 
-        // Top
-        val logoImageUrl = LocalImageUrlService.current.rememberImageUrl(item, ImageType.LOGO)
-        AnimatedVisibility(
-            visible = !showDebugInfo && logoImageUrl.isNotNullOrBlank() && controllerViewState.controlsVisible,
-            enter = slideIn { IntOffset(x = -it.width / 2, y = -it.height / 2) } + fadeIn(),
-            exit = slideOut { IntOffset(x = -it.width / 2, y = -it.height / 2) } + fadeOut(),
-            modifier =
-                Modifier
-                    .align(Alignment.TopStart),
-        ) {
-            AsyncImage(
-                model = logoImageUrl,
-                contentDescription = "Logo",
-                alignment = Alignment.TopStart,
-                modifier =
-                    Modifier
-                        .size(width = 240.dp, height = 120.dp)
-                        .padding(16.dp),
-            )
-        }
+        // Glassfin: no logo at the top; tvOS keeps the picture clear above the controls.
         AnimatedVisibility(
             visible = !showDebugInfo && showClock && controllerViewState.controlsVisible,
             enter = slideIn { IntOffset(x = it.width / 2, y = -it.height / 2) } + fadeIn(),

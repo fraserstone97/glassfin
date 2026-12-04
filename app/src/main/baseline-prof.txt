@@ -1,0 +1,6 @@
+# Glassfin: ahead-of-time compile all of the app's own code, so every page, list and the player
+# run at full speed from the first press instead of starting out interpreted while the JIT warms
+# up (the libraries ship their own profiles, which are merged with this one). ProfileInstaller
+# hands it to the system on first launch; the TV compiles it in the background, or at once with
+# `cmd package compile -m speed-profile -f app.glasshome.glassfin`.
+HPLcom/github/damontecres/wholphin/**->**(**)**

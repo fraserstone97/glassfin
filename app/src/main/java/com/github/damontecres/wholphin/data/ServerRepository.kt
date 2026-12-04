@@ -294,8 +294,13 @@ class ServerRepository
             }
         }
 
+        /**
+         * Glassfin: opening the profile picker forgets the user but keeps the server, so if the
+         * app restarts there it reopens "Who's Watching?" for the same server instead of asking
+         * for a server again.
+         */
         suspend fun switchServerOrUser() {
-            mostRecentServerProvider.clear()
+            mostRecentServerProvider.clearUser()
         }
 
         suspend fun updateUserAuth(

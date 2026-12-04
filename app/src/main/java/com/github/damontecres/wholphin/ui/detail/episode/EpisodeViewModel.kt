@@ -8,10 +8,12 @@ import com.github.damontecres.wholphin.data.ItemPlaybackRepository
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
+import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
 import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavigationManager
+import com.github.damontecres.wholphin.services.PeopleFavorites
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.StreamChoiceService
 import com.github.damontecres.wholphin.services.ThemeSongPlayer
@@ -37,7 +39,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.extensions.tvShowsApi
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
+import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.MediaStreamType
 import timber.log.Timber
 import java.util.UUID
@@ -58,6 +62,7 @@ class EpisodeViewModel
         private val userPreferencesService: UserPreferencesService,
         private val backdropService: BackdropService,
         private val mediaManagementService: MediaManagementService,
+        private val peopleFavorites: PeopleFavorites,
         @Assisted val itemId: UUID,
     ) : ViewModel() {
         @AssistedFactory
@@ -115,6 +120,7 @@ class EpisodeViewModel
                         )
                     }
                     backdropService.submit(item)
+                    loadShelves(item)
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
@@ -122,6 +128,38 @@ class EpisodeViewModel
                     _state.update { it.copy(episode = DataLoadingState.Error(ex)) }
                 }
             }
+
+        /** Glassfin: the season's other episodes and the cast, for the episode page's shelves. */
+        private fun loadShelves(item: BaseItem) {
+            viewModelScope.launchIO {
+                try {
+                    val people = peopleFavorites.getPeopleFor(item)
+                    _state.update { it.copy(people = people) }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.e(ex, "Error getting people for %s", itemId)
+                }
+            }
+            val seriesId = item.data.seriesId ?: return
+            viewModelScope.launchIO {
+                try {
+                    val episodes =
+                        api.tvShowsApi
+                            .getEpisodes(
+                                seriesId = seriesId,
+                                seasonId = item.data.seasonId,
+                                fields = listOf(ItemFields.OVERVIEW, ItemFields.PRIMARY_IMAGE_ASPECT_RATIO),
+                            ).content.items
+                            .map { BaseItem(it) }
+                    _state.update { it.copy(episodes = episodes) }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.e(ex, "Error getting episodes for %s", itemId)
+                }
+            }
+        }
 
         fun setWatched(
             itemId: UUID,
@@ -216,4 +254,6 @@ class EpisodeViewModel
 data class EpisodeState(
     val episode: DataLoadingState<BaseItem> = DataLoadingState.Pending,
     val chosenStreams: ChosenStreams? = null,
+    val episodes: List<BaseItem> = emptyList(),
+    val people: List<Person> = emptyList(),
 )

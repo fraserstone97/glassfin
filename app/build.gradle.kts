@@ -27,8 +27,6 @@ val shouldSign =
     ) { isCI, hasKey ->
         isCI && hasKey
     }
-val ffmpegModuleExists =
-    providers.provider { project.file("libs/lib-decoder-ffmpeg-release.aar").exists() }
 val av1ModuleExists =
     providers.provider { project.file("libs/lib-decoder-av1-release.aar").exists() }
 val mpvModuleExists =
@@ -41,18 +39,6 @@ val isBuildingBundle =
     providers.provider {
         gradle.startParameter.taskNames.any { it.lowercase().contains("bundle") }
     }
-
-val gitTags =
-    providers
-        .exec { commandLine("git", "tag", "--list", "v*", "p*") }
-        .standardOutput.asText
-        .get()
-
-val gitDescribe =
-    providers
-        .exec { commandLine("git", "describe", "--tags", "--long", "--match=v*") }
-        .standardOutput.asText
-        .getOrElse("v0.0.0")
 
 kotlin {
     compilerOptions {
@@ -72,17 +58,39 @@ configure<ApplicationExtension> {
     compileSdk = libs.versions.compileSdk.getInt()
 
     defaultConfig {
-        applicationId = "com.github.damontecres.wholphin"
+        applicationId = "app.glasshome.glassfin"
         minSdk = libs.versions.minSdk.getInt()
         targetSdk = libs.versions.targetSdk.getInt()
-        versionCode = gitTags.trim().lines().size
-        versionName = gitDescribe.trim().removePrefix("v").ifBlank { "0.0.0" }
+        versionCode = (System.getenv("GLASSFIN_VERSION_CODE") ?: "1").toInt()
+        versionName = System.getenv("GLASSFIN_VERSION_NAME") ?: "1.0.0"
         testInstrumentationRunner = "com.github.damontecres.wholphin.test.WholphinTestRunner"
 
         buildConfigField("long", "BUILD_TIME", System.currentTimeMillis().toString())
+
+        // Glassfin: ARM only. Android TVs are ARM (many run 32-bit, newer boxes 64-bit), and
+        // the x86 builds of FFmpeg, MPV and libass were ~47 MB of the APK.
+        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
 
     signingConfigs {
+        // Release signing: the Gradle property glassfinSigning (or GLASSFIN_SIGNING) names a
+        // keystore.properties file kept outside the repo (storeFile, storePassword, keyAlias,
+        // keyPassword).
+        val glassfinKeys =
+            (providers.gradleProperty("glassfinSigning").orNull ?: System.getenv("GLASSFIN_SIGNING"))
+                ?.let { File(it) }
+        if (glassfinKeys != null && glassfinKeys.exists()) {
+            val p = Properties().apply { glassfinKeys.inputStream().use { load(it) } }
+            create("glassfin") {
+                storeFile = file(p.getProperty("storeFile"))
+                storePassword = p.getProperty("storePassword")
+                keyAlias = p.getProperty("keyAlias")
+                keyPassword = p.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
         if (shouldSign.get()) {
             create("ci") {
                 file("ci.keystore").writeBytes(
@@ -109,7 +117,9 @@ configure<ApplicationExtension> {
                 "proguard-rules.pro",
             )
             isDebuggable = false
-            if (shouldSign.get()) {
+            if (signingConfigs.findByName("glassfin") != null) {
+                signingConfig = signingConfigs.getByName("glassfin")
+            } else if (shouldSign.get()) {
                 signingConfig = signingConfigs.getByName("ci")
             } else {
                 val localPropertiesFile = project.rootProject.file("local.properties")
@@ -141,11 +151,21 @@ configure<ApplicationExtension> {
             name: String,
             enabled: Boolean,
         ) {
-            this.buildConfigField("boolean", name, "Boolean.parseBoolean(\"${enabled}\")")
+            // Glassfin: a plain constant (upstream wraps it in parseBoolean), so R8 drops the code
+            // behind a flag that is off, such as Seerr and the self-updater in this build
+            this.buildConfigField("boolean", name, enabled.toString())
+        }
+        // Glassfin: the tvOS-style build. No self-updater (it would offer Wholphin's
+        // releases) and no Seerr discovery.
+        create("glassfin") {
+            dimension = "version"
+            isDefault = true
+            manifestPlaceholders += mapOf(featureLeanback to false)
+            setFeatureFlag(featureUpdate, false)
+            setFeatureFlag(featureDiscover, false)
         }
         create("default") {
             dimension = "version"
-            isDefault = true
             manifestPlaceholders += mapOf(featureLeanback to false)
             setFeatureFlag(featureUpdate, true)
             setFeatureFlag(featureDiscover, true)
@@ -177,10 +197,10 @@ configure<ApplicationExtension> {
     splits {
         abi {
             // Disable split abis when building bundles
-            isEnable = !isBuildingBundle.get()
+            isEnable = false
 
             reset()
-            include("armeabi-v7a", "arm64-v8a", "x86_64")
+            include("armeabi-v7a", "arm64-v8a")
             isUniversalApk = true
         }
     }
@@ -221,7 +241,7 @@ androidComponents {
                         .getFilter(FilterConfiguration.FilterType.ABI)
                         .let { if (it != null) "-${it.identifier}" else "" }
                 val outputFileName =
-                    "Wholphin-${variant.flavorName}-${variant.buildType}-${output.versionName.get()}-${output.versionCode.get()}$abi.apk"
+                    "Glassfin-${variant.flavorName}-${variant.buildType}-${output.versionName.get()}-${output.versionCode.get()}$abi.apk"
                 output.outputFileName = outputFileName
             }
     }
@@ -368,15 +388,10 @@ dependencies {
 
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
-    if (ffmpegModuleExists.get()) {
-        logger.info("Using local ffmpeg decoder")
-        implementation(files("libs/lib-decoder-ffmpeg-release.aar"))
-    } else if (extensionsRepoActive.get()) {
-        logger.info("Using prebuilt ffmpeg decoder")
-        implementation(libs.wholphin.extensions.ffmpeg)
-    } else {
-        logger.warn("Media3 ffmpeg decoder was NOT found")
-    }
+    // Glassfin: Jellyfin's build of the media3 FFmpeg decoder (as the official Jellyfin app uses).
+    // It has everything Wholphin's had plus AAC, so AAC is decoded exactly as the server's ffmpeg
+    // does before Glassfin's stereo mix, instead of by the TV's decoder with its own loudness rules.
+    implementation(libs.jellyfin.media3.ffmpeg)
     if (av1ModuleExists.get()) {
         logger.info("Using local av1 decoder")
         implementation(files("libs/lib-decoder-av1-release.aar"))

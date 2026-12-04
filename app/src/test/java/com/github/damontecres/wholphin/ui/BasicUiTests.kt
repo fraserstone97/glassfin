@@ -4,17 +4,14 @@ import android.app.Application
 import android.content.pm.ActivityInfo
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.test.core.app.ApplicationProvider
@@ -166,25 +163,7 @@ class BasicUiTests {
 
         TestModule.testDispatcher.scheduler.advanceUntilIdle()
 
-        composeTestRule.onNodeWithText("Add Server").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("add_server").performKeyInput {
-            pressKey(Key.DirectionDown) // TODO fix focus
-        }
-        composeTestRule
-            .onNodeWithTag("add_server")
-            .assertIsFocused()
-            .performClickEnter()
-
-        composeTestRule.onNodeWithText("Discovered Servers").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Enter server address").performClickEnter()
-        composeTestRule.onNodeWithText("Enter Server IP or URL").assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("server_url_text").performTextInput("localhost")
-        composeTestRule
-            .onNodeWithText("Submit")
-            .assertIsEnabled()
-            .requestFocus()
-            .performClickEnter()
+        enterServerAddress("localhost")
 
         TestModule.testDispatcher.scheduler.advanceUntilIdle()
 
@@ -235,30 +214,43 @@ class BasicUiTests {
 
         TestModule.testDispatcher.scheduler.advanceUntilIdle()
 
-        composeTestRule.onNodeWithText("Add Server").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("add_server").performKeyInput {
-            pressKey(Key.DirectionDown) // TODO fix focus
-        }
-        composeTestRule
-            .onNodeWithTag("add_server")
-            .assertIsFocused()
-            .performClickEnter()
-
-        composeTestRule.onNodeWithText("Discovered Servers").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Enter server address").performClickEnter()
-        composeTestRule.onNodeWithText("Enter Server IP or URL").assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("server_url_text").performTextInput("localhost")
-        composeTestRule
-            .onNodeWithText("Submit")
-            .assertIsEnabled()
-            .requestFocus()
-            .performClickEnter()
+        enterServerAddress("localhost")
 
         TestModule.testDispatcher.scheduler.advanceUntilIdle()
 
         Assert.assertTrue(switchServerViewModel.state.value.addServerState is LoadingState.Error)
 
         composeTestRule.onNodeWithText("Server returned invalid response").assertIsDisplayed()
+    }
+
+    /**
+     * Glassfin's setup screens: with no servers saved, focus starts on the "Add Server…" row,
+     * which opens the Add Server step (servers found on the network, then "Enter Address…").
+     * Rows and buttons are found by what they say (their content description).
+     */
+    @OptIn(ExperimentalTestApi::class)
+    private fun enterServerAddress(address: String) {
+        composeTestRule
+            .onNodeWithContentDescription("Add Server…")
+            .assertIsDisplayed()
+            .assertIsFocused()
+            .performClickEnter()
+
+        composeTestRule.onNodeWithText("Add Server").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Servers found on your network").assertIsDisplayed()
+        composeTestRule
+            .onNodeWithContentDescription("Enter Address…")
+            .requestFocus()
+            .performClickEnter()
+        composeTestRule.onNodeWithText("Enter the address of your Jellyfin server.").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("server_url_text").performTextInput(address)
+        // Connect is only focusable once there's an address and nothing is in progress
+        composeTestRule
+            .onNodeWithContentDescription("Connect")
+            .requestFocus()
+            .performClickEnter()
+        // A press acts once its press animation has played
+        composeTestRule.waitForIdle()
     }
 }

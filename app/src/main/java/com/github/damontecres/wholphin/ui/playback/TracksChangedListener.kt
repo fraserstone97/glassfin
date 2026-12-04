@@ -22,6 +22,7 @@ class TracksChangedListener(
                     audioIndex,
                     subtitleIndex,
                     source,
+                    anyExternal = player is com.github.damontecres.wholphin.mpv.MpvPlayer,
                 )
             Timber.v("onTracksChanged: %s", result)
             player.removeListener(this)

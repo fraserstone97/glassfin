@@ -1,24 +1,38 @@
 package com.github.damontecres.wholphin.ui.preferences
 
 import android.content.Context
-import androidx.annotation.StringRes
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.github.damontecres.wholphin.ui.FontAwesome
+import com.github.damontecres.wholphin.ui.components.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.tv.material3.Icon
+import com.github.damontecres.wholphin.ui.glass.GlassMenuDialog
+import com.github.damontecres.wholphin.ui.glass.GlassMenuPanel
+import com.github.damontecres.wholphin.ui.glass.GlassMenuSlotRow
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.main.settings.RowEditButton
+import com.github.damontecres.wholphin.ui.tryRequestFocus
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,18 +41,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.tv.material3.ListItem
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Switch
 import androidx.tv.material3.Text
-import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.ServerPreferencesDao
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.NavDrawerPinnedItem
@@ -47,15 +53,10 @@ import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.NavDrawerService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.SeerrServerRepository
-import com.github.damontecres.wholphin.ui.FontAwesome
-import com.github.damontecres.wholphin.ui.PreviewTvSpec
-import com.github.damontecres.wholphin.ui.components.BasicDialog
-import com.github.damontecres.wholphin.ui.components.Button
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.main.settings.MoveDirection
 import com.github.damontecres.wholphin.ui.nav.NavDrawerItem
-import com.github.damontecres.wholphin.ui.theme.WholphinTheme
 import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -119,6 +120,8 @@ fun NavDrawerPreference(
         onClick = { showDialog = true },
         interactionSource = interactionSource,
         modifier = modifier,
+        // Glassfin: it opens a list, so it shows tvOS's chevron
+        chevron = true,
     )
     if (showDialog) {
         NavDrawerPreferenceDialog(
@@ -144,6 +147,10 @@ fun NavDrawerPreference(
     }
 }
 
+/**
+ * Choosing which pages show in the sidebar, as a glass menu: each row shows or hides its page
+ * (a tick when shown) and the round arrows beside it move it up or down the list.
+ */
 @Composable
 fun NavDrawerPreferenceDialog(
     items: List<NavDrawerPin>,
@@ -152,56 +159,53 @@ fun NavDrawerPreferenceDialog(
     onMoveUp: (Int) -> Unit,
     onMoveDown: (Int) -> Unit,
 ) {
+    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val bringIntoViewRequesters = remember { List(items.size) { BringIntoViewRequester() } }
-    BasicDialog(
+    // One requester per page, so focus can follow a row that's moved to an end (where the
+    // arrow that moved it can no longer be focused).
+    val rowFocus = remember { mutableMapOf<String, FocusRequester>() }
+    val focusRow: (String) -> Unit = { id ->
+        scope.launch {
+            withFrameNanos { }
+            rowFocus[id]?.tryRequestFocus()
+        }
+    }
+    LaunchedEffect(items.isNotEmpty()) {
+        if (items.isNotEmpty()) {
+            withFrameNanos { }
+            rowFocus[items.first().id]?.tryRequestFocus()
+        }
+    }
+    GlassMenuDialog(
         onDismissRequest = onDismissRequest,
-        elevation = 3.dp,
+        alignment = Alignment.Center,
+        dim = 0.3f,
     ) {
-        Column(
-            modifier =
-                Modifier
-                    .padding(16.dp),
+        GlassMenuPanel(
+            title = "Sidebar",
+            widthPx = 760,
+            maxHeightPx = 900,
+            origin = TransformOrigin.Center,
+            listState = listState,
         ) {
-            Text(
-                text = stringResource(R.string.nav_drawer_pins),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-            val listState = rememberLazyListState()
-
-            fun ensureVisible(index: Int) {
-                val idx = index.coerceIn(items.indices)
-                scope.launch {
-                    bringIntoViewRequesters[idx].bringIntoView()
-                }
-            }
-            LazyColumn(
-                state = listState,
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-            ) {
-                itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-                    NavDrawerPreferenceListItem(
-                        title = item.title,
-                        pinned = item.pinned,
-                        moveUpAllowed = index > 0,
-                        moveDownAllowed = index < items.lastIndex,
-                        onClick = { onClick.invoke(index) },
-                        onMoveUp = {
-                            onMoveUp.invoke(index)
-                            ensureVisible(index - 1)
-                        },
-                        onMoveDown = {
-                            onMoveDown.invoke(index)
-                            ensureVisible(index + 1)
-                        },
-                        modifier =
-                            Modifier
-                                .animateItem()
-                                .bringIntoViewRequester(bringIntoViewRequesters[index]),
-                    )
-                }
+            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                NavDrawerPreferenceListItem(
+                    title = item.title,
+                    pinned = item.pinned,
+                    moveUpAllowed = index > 0,
+                    moveDownAllowed = index < items.lastIndex,
+                    onClick = { onClick.invoke(index) },
+                    onMoveUp = {
+                        onMoveUp.invoke(index)
+                        if (index - 1 == 0) focusRow(item.id)
+                    },
+                    onMoveDown = {
+                        onMoveDown.invoke(index)
+                        if (index + 1 == items.lastIndex) focusRow(item.id)
+                    },
+                    focusRequester = rowFocus.getOrPut(item.id) { FocusRequester() },
+                    modifier = Modifier.animateItem(),
+                )
             }
         }
     }
@@ -217,47 +221,38 @@ fun NavDrawerPreferenceListItem(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
 ) {
-    Box(
-        modifier = modifier,
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.ap),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        GlassMenuSlotRow(
+            onClick = onClick,
+            headline = { Text(text = title, maxLines = 1) },
+            leading = {
+                if (pinned) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(30.ap),
+                    )
+                }
+            },
+            trailing = { Text(text = if (pinned) "Shown" else "Hidden") },
+            focusRequester = focusRequester,
             modifier =
                 Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 40.dp),
-        ) {
-            ListItem(
-                selected = false,
-                headlineContent = {
-                    Text(
-                        text = title,
-                    )
-                },
-                trailingContent = {
-                    Switch(
-                        checked = pinned,
-                        onCheckedChange = {
-                            onClick.invoke()
-                        },
-                    )
-                },
-                onClick = onClick,
-                modifier = Modifier.weight(1f),
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.wrapContentWidth(),
-            ) {
-                MoveButton(R.string.fa_caret_up, moveUpAllowed, onMoveUp)
-                MoveButton(R.string.fa_caret_down, moveDownAllowed, onMoveDown)
-            }
-        }
+                    .weight(1f)
+                    .semantics { contentDescription = "$title, ${if (pinned) "shown" else "hidden"}" },
+        )
+        RowEditButton(Icons.Filled.KeyboardArrowUp, "Move $title up", moveUpAllowed, onMoveUp)
+        RowEditButton(Icons.Filled.KeyboardArrowDown, "Move $title down", moveDownAllowed, onMoveDown)
     }
 }
 
+/** Wholphin's small caret button (still used by the music queue). */
 @Composable
 fun MoveButton(
     @StringRes icon: Int,
@@ -275,23 +270,6 @@ fun MoveButton(
         textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth(),
     )
-}
-
-@PreviewTvSpec
-@Composable
-fun NavDrawerPreferenceListItemPreview() {
-    WholphinTheme {
-        NavDrawerPreferenceListItem(
-            title = "Movies",
-            pinned = true,
-            moveUpAllowed = true,
-            moveDownAllowed = true,
-            onClick = {},
-            onMoveUp = {},
-            onMoveDown = { },
-            modifier = Modifier.width(360.dp),
-        )
-    }
 }
 
 @HiltViewModel

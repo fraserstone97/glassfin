@@ -1,5 +1,11 @@
 package com.github.damontecres.wholphin.ui.preferences.subtitle
 
+import com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout
+import com.github.damontecres.wholphin.ui.glass.settings.GlassSettingsHeader
+import com.github.damontecres.wholphin.ui.glass.bold
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.GlassType
+import androidx.compose.ui.graphics.Color
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -33,11 +39,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import androidx.tv.material3.surfaceColorAtElevation
 import com.github.damontecres.wholphin.preferences.AppPreference
 import com.github.damontecres.wholphin.preferences.SubtitlePreferences
 import com.github.damontecres.wholphin.preferences.lazyListWrapScrolling
@@ -85,37 +88,29 @@ fun SubtitlePreferencesContent(
         LaunchedEffect(Unit) {
             focusRequester.tryRequestFocus()
         }
+        // Glassfin: a dark glass panel of tvOS Settings rows beside the subtitle preview.
         Column(
-            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)),
+            modifier = Modifier.background(Color.Black.copy(alpha = 0.82f)),
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = GlassType.Title3.bold,
+                color = Color.White.copy(alpha = 0.5f),
                 textAlign = TextAlign.Center,
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(top = 50.ap, bottom = 10.ap),
             )
             LazyColumn(
                 state = state,
                 horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(SettingsLayout.ROW_GAP.ap),
+                contentPadding = PaddingValues(start = 52.ap, end = 52.ap, top = 10.ap, bottom = 200.ap),
             ) {
                 prefList.forEachIndexed { groupIndex, group ->
                     item {
-                        Text(
-                            text = stringResource(group.title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Start,
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp, bottom = 4.dp),
-                        )
+                        GlassSettingsHeader(stringResource(group.title))
                     }
                     val groupPreferences =
                         group.preferences +

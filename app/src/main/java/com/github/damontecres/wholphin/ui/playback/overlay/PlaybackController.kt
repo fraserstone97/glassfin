@@ -1,17 +1,27 @@
 package com.github.damontecres.wholphin.ui.playback.overlay
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.focusable
+import org.jellyfin.sdk.model.api.BaseItemKind
+import com.github.damontecres.wholphin.ui.glass.semibold
+import com.github.damontecres.wholphin.ui.glass.bold
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.GlassType
+import com.github.damontecres.wholphin.ui.glass.GlassButton
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.focusGroup
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,16 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.ui.formatTime
@@ -64,14 +68,14 @@ fun PlaybackController(
     onChangeState: (OverlayViewState) -> Unit,
     modifier: Modifier = Modifier,
     seekBarInteractionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    staged: Boolean = true,
+    hasChapters: Boolean = false,
+    barModifier: Modifier = Modifier,
 ) {
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier,
-    ) {
+    Column(modifier = modifier) {
         Controller(
             title = item?.title,
-            subtitle = item?.subtitleLong,
+            subtitle = item?.let { playerSubtitle(it) },
             player = player,
             controllerViewState = controllerViewState,
             showPlay = showPlay,
@@ -86,47 +90,56 @@ fun PlaybackController(
             onSeekProgress = onSeekBarChange,
             seekBarInteractionSource = seekBarInteractionSource,
             currentSegment = currentSegment,
+            staged = staged,
+            barModifier = barModifier,
+            onDownFromButtons = nextState?.let { { onChangeState(it) } },
+            extraButtons = {
+                if (hasChapters) {
+                    GlassButton(
+                        text = stringResource(R.string.chapters),
+                        onClick = { onChangeState(OverlayViewState.CHAPTERS) },
+                        heightPx = 61,
+                        sidePaddingPx = 30,
+                        onFocus = { controllerViewState.pulseControls() },
+                    )
+                }
+                if (nextEnabled) {
+                    GlassButton(
+                        text = "Up Next",
+                        onClick = { onChangeState(OverlayViewState.QUEUE) },
+                        heightPx = 61,
+                        sidePaddingPx = 30,
+                        onFocus = { controllerViewState.pulseControls() },
+                    )
+                }
+            },
             modifier = Modifier,
         )
-        when (nextState) {
-            OverlayViewState.CHAPTERS -> {
-                Text(
-                    text = stringResource(R.string.chapters),
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier =
-                        Modifier
-                            .padding(start = 16.dp, top = 0.dp)
-                            .onFocusChanged {
-                                if (it.isFocused) onChangeState.invoke(nextState)
-                            }.focusable(),
-                )
-            }
-
-            OverlayViewState.QUEUE -> {
-                Text(
-                    text = stringResource(R.string.queue),
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier =
-                        Modifier
-                            .padding(start = 16.dp, top = 0.dp)
-                            .onFocusChanged {
-                                if (it.isFocused) onChangeState.invoke(nextState)
-                            }.focusable(),
-                )
-            }
-
-            else -> {
-                Unit
-            }
-        }
     }
 }
 
-internal val titleTextSize = 28.sp
-internal val subtitleTextSize = 18.sp
+/** tvOS's line above the title: "S1, E2 · Deuce" for an episode, the year for a film. */
+fun playerSubtitle(item: BaseItem): String? {
+    val d = item.data
+    return if (item.type == BaseItemKind.EPISODE) {
+        val se =
+            listOfNotNull(d.parentIndexNumber?.let { "S$it" }, d.indexNumber?.let { "E$it" })
+                .joinToString(", ")
+        listOf(se, d.name.orEmpty()).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
+    } else {
+        listOfNotNull(d.productionYear?.toString(), d.officialRating).joinToString(" \u00B7 ")
+    }.ifBlank { null }
+}
+
+/** The player's 80 px side margins and its buttons' 54 px above the bottom edge. */
+private const val PLAYER_SIDE = 80
+private const val PLAYER_BOTTOM = 54
 
 /**
- * A wrapper for the playback controls to show title and other information, plus the actual controls
+ * Glassfin: tvOS 26's player controls. The subtitle line and a large bold title sit at the
+ * bottom-left with the settings, subtitle and audio circles at the right of that line; under them
+ * the scrub bar, its times, then the transport circles and text capsules. They arrive in stages:
+ * the bar and times first (0.1 to 0.3 s), then the title and buttons (0.45 to 0.7 s).
  *
  * @see PlaybackControls
  */
@@ -149,78 +162,94 @@ fun Controller(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     seekBarInteractionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    staged: Boolean = true,
+    extraButtons: @Composable RowScope.() -> Unit = {},
+    barModifier: Modifier = Modifier,
+    onDownFromButtons: (() -> Unit)? = null,
 ) {
     val seekBarFocused by seekBarInteractionSource.collectIsFocusedAsState()
-    val verticalOffset by animateDpAsState(
-        targetValue = if (seekBarFocused) (-32).dp else 0.dp,
-        label = "TitleBumpOffset",
-        animationSpec =
-            spring(
-                stiffness = Spring.StiffnessMediumLow,
-                visibilityThreshold = Dp.VisibilityThreshold,
-            ),
-    )
+    // While scrubbing, the title gives way to the preview picture.
+    val titleAway by animateFloatAsState(if (seekBarFocused) 1f else 0f, tween(250), label = "titleAway")
+    val stage = remember { Animatable(if (staged) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        stage.animateTo(1f, tween(STAGE_MS, easing = LinearEasing))
+    }
+    val ease = FastOutSlowInEasing
+    fun phase(
+        fromMs: Int,
+        toMs: Int,
+    ): Float {
+        val t = stage.value * STAGE_MS
+        return ease.transform(((t - fromMs) / (toMs - fromMs)).coerceIn(0f, 1f))
+    }
+
+    val context = LocalContext.current
+    var endTimeStr by remember { mutableStateOf("...") }
+    LaunchedEffect(player, context) {
+        while (isActive) {
+            val remaining =
+                (player.duration - player.currentPosition)
+                    .div(player.playbackParameters.speed)
+                    .toLong()
+                    .milliseconds
+            val endTime = LocalTime.now().plusSeconds(remaining.inWholeSeconds)
+            endTimeStr = formatTime(context, endTime)
+            delay(1.seconds)
+        }
+    }
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier,
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .padding(start = PLAYER_SIDE.ap, end = PLAYER_SIDE.ap, bottom = PLAYER_BOTTOM.ap),
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            verticalAlignment = Alignment.Bottom,
             modifier =
                 Modifier
-                    .padding(start = 16.dp)
-                    .offset(y = verticalOffset),
+                    .fillMaxWidth()
+                    .padding(bottom = 30.ap)
+                    .graphicsLayer {
+                        val p = phase(450, 700)
+                        alpha = p * (1f - titleAway)
+                        translationY = (1f - p) * 16.ap.toPx() - titleAway * 20.ap.toPx()
+                    },
         ) {
-            title?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontSize = titleTextSize,
-                    maxLines = 1,
-                    overflow = TextOverflow.MiddleEllipsis,
-                    modifier = Modifier.fillMaxWidth(.75f),
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.End),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.ap),
+                modifier = Modifier.weight(1f).padding(end = 40.ap),
             ) {
                 subtitle?.let {
-                    Text(
+                    BasicText(
                         text = it,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontSize = subtitleTextSize,
+                        style = GlassType.Callout.semibold,
+                        color = { Color.White.copy(alpha = 0.65f) },
                         maxLines = 1,
-                        overflow = TextOverflow.MiddleEllipsis,
-                        modifier = Modifier.fillMaxWidth(.75f),
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-
-                val context = LocalContext.current
-                var endTimeStr by remember { mutableStateOf("...") }
-                LaunchedEffect(player, context) {
-                    while (isActive) {
-                        val remaining =
-                            (player.duration - player.currentPosition)
-                                .div(player.playbackParameters.speed)
-                                .toLong()
-                                .milliseconds
-                        val endTime = LocalTime.now().plusSeconds(remaining.inWholeSeconds)
-                        endTimeStr = formatTime(context, endTime)
-                        delay(1.seconds)
-                    }
+                title?.let {
+                    BasicText(
+                        text = it,
+                        style = GlassType.Title2.bold,
+                        color = { Color.White },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(
-                    text = stringResource(R.string.ends_at, endTimeStr),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier =
-                        Modifier
-                            .padding(end = 32.dp),
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.ap),
+                modifier = Modifier.focusGroup(),
+            ) {
+                RightPlaybackButtons(
+                    onControllerInteraction = { controllerViewState.pulseControls() },
+                    onClickPlaybackDialogType = onClickPlaybackDialogType,
+                )
+                LeftPlaybackButtons(
+                    onControllerInteraction = { controllerViewState.pulseControls() },
+                    onClickPlaybackDialogType = onClickPlaybackDialogType,
                 )
             }
         }
@@ -243,6 +272,14 @@ fun Controller(
             skipBackOnResume = skipBackOnResume,
             currentSegment = currentSegment,
             onClickPlaybackDialogType = onClickPlaybackDialogType,
+            endsAt = stringResource(R.string.ends_at, endTimeStr),
+            extraButtons = extraButtons,
+            barAlpha = { phase(100, 300) },
+            buttonsAlpha = { phase(450, 700) },
+            barModifier = barModifier,
+            onDownFromButtons = onDownFromButtons,
         )
     }
 }
+
+private const val STAGE_MS = 800

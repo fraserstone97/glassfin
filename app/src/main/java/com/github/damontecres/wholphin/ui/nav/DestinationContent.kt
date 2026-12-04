@@ -38,7 +38,6 @@ import com.github.damontecres.wholphin.ui.detail.music.ArtistDetailsPage
 import com.github.damontecres.wholphin.ui.detail.music.NowPlayingPage
 import com.github.damontecres.wholphin.ui.detail.music.SongDetailsPage
 import com.github.damontecres.wholphin.ui.detail.series.SeriesDetails
-import com.github.damontecres.wholphin.ui.detail.series.SeriesOverview
 import com.github.damontecres.wholphin.ui.discover.DiscoverPage
 import com.github.damontecres.wholphin.ui.discover.DiscoverRequestGrid
 import com.github.damontecres.wholphin.ui.main.HomePage
@@ -48,7 +47,6 @@ import com.github.damontecres.wholphin.ui.playback.PlaybackPage
 import com.github.damontecres.wholphin.ui.preferences.PreferencesPage
 import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleStylePage
 import com.github.damontecres.wholphin.ui.preferences.user.UserProfilePreferencesPage
-import com.github.damontecres.wholphin.ui.search.SearchPage
 import com.github.damontecres.wholphin.ui.setup.InstallUpdatePage
 import com.github.damontecres.wholphin.ui.slideshow.SlideshowPage
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -135,9 +133,10 @@ fun DestinationContent(
         }
 
         is Destination.SeriesOverview -> {
-            SeriesOverview(
+            // Glassfin: episodes and seasons open the show's page at that episode, as on tvOS.
+            SeriesDetails(
                 preferences = preferences,
-                destination = destination,
+                destination = Destination.MediaItem(destination.itemId, BaseItemKind.SERIES),
                 initialSeasonEpisode = destination.seasonEpisode,
                 modifier = modifier,
             )
@@ -364,7 +363,7 @@ fun DestinationContent(
 
         is Destination.Search -> {
             LaunchedEffect(Unit) { onClearBackdrop.invoke() }
-            SearchPage(
+            com.github.damontecres.wholphin.ui.glass.search.GlassSearchPage(
                 initialQuery = destination.query,
                 userPreferences = preferences,
                 modifier = modifier,

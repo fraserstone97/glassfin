@@ -26,4 +26,9 @@ class UserPreferencesService
             }
 
         suspend fun getCurrent(): UserPreferences = flow.first()
+
+        /** Glassfin: changes the app's preferences, for settings the player's menus offer. */
+        suspend fun updateAppPreferences(transform: (AppPreferences) -> AppPreferences) {
+            preferencesDataStore.updateData(transform)
+        }
     }

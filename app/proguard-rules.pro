@@ -25,3 +25,9 @@
 
 # Keep external/native functions
 -keep class com.suyashbelekar.exoplayerhdrutils.libdovi.LibDovi { *; }
+
+# Glassfin: InAppStereoMix asks the FFmpeg decoder module whether it loaded, by reflection (the
+# module is optional at build time)
+-keep class androidx.media3.decoder.ffmpeg.FfmpegLibrary {
+    public static boolean isAvailable();
+}

@@ -30,6 +30,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.width
+import com.github.damontecres.wholphin.ui.glass.ap
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.common.text.Cue
@@ -234,10 +236,11 @@ fun SubtitleStylePage(
                 focusedOnMargin = focusedPref == SubtitleSettings.Margin
                 focusedOnImageOpacity = focusedPref == SubtitleSettings.ImageOpacity
             },
+            // Glassfin: room for full Settings rows beside the preview.
             modifier =
                 Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(.25f),
+                    .width((com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout.LIST_W + 120).ap),
         )
     }
 }

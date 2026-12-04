@@ -56,6 +56,7 @@ class AppPreferencesSerializer
                                 resolutionSwitching = AppPreference.ResolutionSwitching.defaultValue
                                 cinemaMode = AppPreference.CinemaMode.defaultValue
                                 dpadSeekMode = AppPreference.DpadSeekModePref.defaultValue
+                                oneClickPause = AppPreference.OneClickPause.defaultValue
 
                                 overrides =
                                     PlaybackOverrides
@@ -180,7 +181,8 @@ class AppPreferencesSerializer
                         ExperimentalPreferences
                             .newBuilder()
                             .apply {
-                                enabled = false
+                                // Glassfin: on, for the Dolby Vision settings below
+                                enabled = true
                                 videoTunnelingEnabled = false
                                 preferAc3Surround = ExperimentalPreference.PreferAc3ForSurround.defaultValue
                                 disableAudioOffload = ExperimentalPreference.DisableAudioOffload.defaultValue

@@ -1,14 +1,9 @@
 package com.github.damontecres.wholphin.ui.preferences.user
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,11 +15,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.ListItem
-import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.R
-import com.github.damontecres.wholphin.ui.components.SearchEditTextBox
 import com.github.damontecres.wholphin.ui.components.SelectedLeadingContent
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
 import com.github.damontecres.wholphin.ui.tryRequestFocus
@@ -69,76 +61,61 @@ fun FilterableLanguagePreference(
         }
     }
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier =
-        modifier,
+    // Glassfin: a glass menu with a search field at the top; focus starts on the chosen language.
+    val focusRequesters = remember { List(options.size) { FocusRequester() } }
+    val selectedIndex = remember { options.indexOf(selectedOption) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (selectedIndex + 1).coerceAtLeast(0))
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { }
+        (focusRequesters.getOrNull(selectedIndex) ?: focusRequesters.firstOrNull())?.tryRequestFocus()
+    }
+    com.github.damontecres.wholphin.ui.glass.GlassMenuPanel(
+        title = stringResource(title),
+        widthPx = 640,
+        maxHeightPx = 860,
+        origin = androidx.compose.ui.graphics.TransformOrigin.Center,
+        listState = listState,
+        modifier = modifier,
     ) {
-        Text(
-            text = stringResource(title),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        val listState = rememberLazyListState()
-        val focusRequesters = remember { List(filteredOptions.size) { FocusRequester() } }
-        LaunchedEffect(Unit) {
-            focusRequesters.firstOrNull()?.tryRequestFocus()
+        item {
+            com.github.damontecres.wholphin.ui.glass.GlassTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "Search Languages",
+                widthPx = 580,
+                keyboardOptions =
+                    androidx.compose.foundation.text.KeyboardOptions(
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+                    ),
+                keyboardActions =
+                    androidx.compose.foundation.text.KeyboardActions(
+                        onSearch = { focusRequesters.firstOrNull()?.tryRequestFocus() },
+                    ),
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 8.dp),
+            )
         }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier,
-        ) {
-            item {
-                SearchEditTextBox(
-                    value = query,
-                    onValueChange = { query = it },
-                    onSearchClick = { focusRequesters.firstOrNull()?.tryRequestFocus() },
-                    modifier =
-                        Modifier
-                            .padding(bottom = 8.dp)
-                            .fillMaxWidth(),
-                )
-            }
-            itemsIndexed(filteredOptions) { index, option ->
-                if (option is PreferredLanguageType.Divider) {
-                    HorizontalDivider()
-                } else {
-                    ListItem(
-                        selected = false,
-                        onClick = {
-                            onClickOption.invoke(option)
-                        },
-                        leadingContent = {
-                            SelectedLeadingContent(option == selectedOption)
-                        },
-                        headlineContent = {
-                            val text =
-                                when (option) {
-                                    PreferredLanguageType.AnyLanguage -> option.displayString.getString()
-                                    is PreferredLanguageType.Language -> option.displayString.getString()
-                                    is PreferredLanguageType.ServerProfile -> stringResource(R.string.use_user_profile)
-                                }
-                            Text(text)
-                        },
-                        supportingContent =
+        itemsIndexed(filteredOptions) { index, option ->
+            if (option is PreferredLanguageType.Divider) {
+                com.github.damontecres.wholphin.ui.glass.GlassMenuSeparator()
+            } else {
+                com.github.damontecres.wholphin.ui.glass.GlassMenuSlotRow(
+                    onClick = { onClickOption.invoke(option) },
+                    leading = { SelectedLeadingContent(option == selectedOption) },
+                    headline = {
+                        val text =
                             when (option) {
-                                PreferredLanguageType.AnyLanguage,
-                                is PreferredLanguageType.Language,
-                                -> {
-                                    null
-                                }
-
-                                is PreferredLanguageType.ServerProfile -> {
-                                    option.name?.let {
-                                        {
-                                            Text(it)
-                                        }
-                                    }
-                                }
-                            },
-                        modifier = Modifier.focusRequester(focusRequesters[index]),
-                    )
-                }
+                                PreferredLanguageType.AnyLanguage -> option.displayString.getString()
+                                is PreferredLanguageType.Language -> option.displayString.getString()
+                                is PreferredLanguageType.ServerProfile -> stringResource(R.string.use_user_profile)
+                            }
+                        Text(text)
+                    },
+                    supporting =
+                        (option as? PreferredLanguageType.ServerProfile)?.name?.let { name ->
+                            { Text(name) }
+                        },
+                    focusRequester = focusRequesters.getOrNull(index),
+                )
             }
         }
     }

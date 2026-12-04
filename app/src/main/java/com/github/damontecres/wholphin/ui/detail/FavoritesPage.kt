@@ -1,7 +1,5 @@
 package com.github.damontecres.wholphin.ui.detail
 
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -10,15 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
-import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.filter.DefaultForFavoritesFilterOptions
 import com.github.damontecres.wholphin.data.model.CollectionFolderFilter
 import com.github.damontecres.wholphin.preferences.UserPreferences
@@ -32,6 +24,7 @@ import com.github.damontecres.wholphin.ui.components.defaultViewOptions
 import com.github.damontecres.wholphin.ui.components.rememberContextMenu
 import com.github.damontecres.wholphin.ui.data.rememberSortOptions
 import com.github.damontecres.wholphin.ui.tryRequestFocus
+import com.github.damontecres.wholphin.ui.glass.GlassEmptyState
 
 @Composable
 fun FavoritesPage(
@@ -56,21 +49,11 @@ fun FavoritesPage(
         }
 
         FavoritesLoadingState.NoFavorites -> {
-            val focusRequester = remember { FocusRequester() }
-            LaunchedEffect(Unit) { focusRequester.tryRequestFocus() }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier =
-                    modifier
-                        .focusRequester(focusRequester)
-                        .focusable(),
-            ) {
-                Text(
-                    text = stringResource(R.string.no_favorites_found),
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier,
-                )
-            }
+            GlassEmptyState(
+                title = "No Favourites",
+                message = "Select + on a film, show, collection or person and it will appear here.",
+                modifier = modifier,
+            )
         }
 
         FavoritesLoadingState.Success -> {

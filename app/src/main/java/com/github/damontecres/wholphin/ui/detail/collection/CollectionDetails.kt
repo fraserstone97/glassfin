@@ -1,39 +1,17 @@
 package com.github.damontecres.wholphin.ui.detail.collection
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.github.damontecres.wholphin.R
-import com.github.damontecres.wholphin.data.filter.FilterValueOption
-import com.github.damontecres.wholphin.data.filter.ItemFilterBy
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.GetItemsFilter
 import com.github.damontecres.wholphin.preferences.UserPreferences
@@ -41,8 +19,6 @@ import com.github.damontecres.wholphin.ui.components.ContextMenu
 import com.github.damontecres.wholphin.ui.components.ContextMenuActions
 import com.github.damontecres.wholphin.ui.components.ContextMenuDialog
 import com.github.damontecres.wholphin.ui.components.ErrorMessage
-import com.github.damontecres.wholphin.ui.components.HeaderUtils
-import com.github.damontecres.wholphin.ui.components.HiddenFocusBox
 import com.github.damontecres.wholphin.ui.components.LoadingPage
 import com.github.damontecres.wholphin.ui.components.Optional
 import com.github.damontecres.wholphin.ui.data.AddPlaylistViewModel
@@ -51,12 +27,12 @@ import com.github.damontecres.wholphin.ui.data.ItemDetailsDialogInfo
 import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
 import com.github.damontecres.wholphin.ui.detail.PlaylistDialog
-import com.github.damontecres.wholphin.ui.main.HomePageHeader
 import com.github.damontecres.wholphin.ui.nav.Destination
-import com.github.damontecres.wholphin.ui.tryRequestFocus
 import com.github.damontecres.wholphin.util.HomeRowLoadingState
+import com.github.damontecres.wholphin.ui.glass.product.CollectionShelf
+import com.github.damontecres.wholphin.ui.glass.product.GlassCollectionContent
+import org.jellyfin.sdk.model.api.BaseItemKind
 import com.github.damontecres.wholphin.util.LoadingState
-import timber.log.Timber
 import java.util.UUID
 
 @Composable
@@ -169,67 +145,43 @@ fun CollectionDetails(
         }
 
         LoadingState.Success -> {
-            CollectionDetailsContent(
-                preferences = preferences,
-                state = state,
-                onClickItem = onClickItem,
-                onLongClickItem = onLongClickItem,
-                onSortChange = onSortChange,
-                onClickPlay = onClickPlay,
-                onClickPlayAll = onClickPlayAll,
-                onChangeBackdrop = viewModel::updateBackdrop,
-                onFilterChange = onFilterChange,
-                getPossibleFilterValues = viewModel::getPossibleFilterValues,
-                letterPosition = viewModel::letterPosition,
-                onClickViewOptions = onClickViewOptions,
-                modifier = modifier,
-                overviewOnClick = {
-                    val collection = state.collection!!
-                    overviewDialog = ItemDetailsDialogInfo(collection)
-                },
-                favoriteOnClick =
-                    remember {
-                        {
-                            state.collection?.let {
-                                viewModel.setFavorite(it.id, !it.favorite, null)
-                            }
-                        }
-                    },
-                onConfirmDelete =
-                    remember {
-                        {
-                            state.collection?.let {
-                                viewModel.deleteItem(it, null)
-                            }
-                        }
-                    },
-                canDelete =
-                    remember(
-                        state.collection,
-                        preferences.appPreferences.interfacePreferences.enableMediaManagement,
-                    ) {
-                        state.collection?.let {
-                            viewModel.canDelete(it, preferences.appPreferences)
-                        } ?: false
-                    },
+            val collection = state.collection!!
+            val keys = state.separateItems.keys.toList()
+            val shelves =
+                if (state.viewOptions.separateTypes) {
+                    state.separateItems.mapNotNull { (type, row) ->
+                        (row as? HomeRowLoadingState.Success)?.let { CollectionShelf(type, it.items) }
+                    }
+                } else {
+                    listOf(CollectionShelf(null, state.items)).filter { it.items.isNotEmpty() }
+                }
+            fun position(
+                index: Int,
+                type: BaseItemKind?,
+            ) = RowColumn(if (type == null) 0 else keys.indexOf(type), index)
+            GlassCollectionContent(
+                collection = collection,
+                shelves = shelves,
+                playAllOnClick = onClickPlayAll,
+                overviewOnClick = { overviewDialog = ItemDetailsDialogInfo(collection) },
+                favoriteOnClick = { viewModel.setFavorite(collection.id, !collection.favorite, null) },
                 moreOnClick = {
                     showContextMenu =
                         ContextMenu.ForBaseItem(
                             fromLongClick = false,
-                            item = state.collection!!,
+                            item = collection,
                             chosenStreams = null,
                             showGoTo = false,
                             showStreamChoices = false,
-                            canDelete =
-                                viewModel.canDelete(
-                                    state.collection!!,
-                                    preferences.appPreferences,
-                                ),
+                            canDelete = viewModel.canDelete(collection, preferences.appPreferences),
                             canRemoveContinueWatching = false,
                             canRemoveNextUp = false,
                             actions = contextActionsFor(null),
                         )
                 },
+                onClickItem = { i, type, item -> onClickItem(position(i, type), item) },
+                onLongClickItem = { i, type, item -> onLongClickItem(position(i, type), item) },
+                modifier = modifier,
             )
         }
     }
@@ -278,181 +230,3 @@ fun CollectionDetails(
     }
 }
 
-@Composable
-fun CollectionDetailsContent(
-    preferences: UserPreferences,
-    state: CollectionState,
-    onClickItem: (RowColumn, BaseItem) -> Unit,
-    onLongClickItem: (RowColumn, BaseItem) -> Unit,
-    onSortChange: (SortAndDirection) -> Unit,
-    onClickPlay: (RowColumn, BaseItem) -> Unit,
-    onClickPlayAll: (Boolean) -> Unit,
-    onChangeBackdrop: (BaseItem) -> Unit,
-    onFilterChange: (GetItemsFilter) -> Unit,
-    getPossibleFilterValues: suspend (ItemFilterBy<*>) -> List<FilterValueOption>,
-    letterPosition: suspend (Char) -> Int,
-    onClickViewOptions: () -> Unit,
-    overviewOnClick: () -> Unit,
-    favoriteOnClick: () -> Unit,
-    onConfirmDelete: () -> Unit,
-    canDelete: Boolean,
-    moreOnClick: () -> Unit,
-    modifier: Modifier,
-) {
-    var itemsContentHasFocus by rememberSaveable { mutableStateOf(false) }
-    val bringIntoViewRequester = remember { BringIntoViewRequester() }
-    val focusRequester = remember { FocusRequester() }
-    val contentFocusRequester = remember { FocusRequester() }
-
-    var focusedItem by remember { mutableStateOf<BaseItem?>(state.collection) }
-    LaunchedEffect(focusedItem) {
-        focusedItem?.let { onChangeBackdrop.invoke(it) }
-    }
-
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier,
-    ) {
-        SharedTransitionLayout {
-            AnimatedContent(
-                targetState = itemsContentHasFocus,
-                label = "header_transition",
-            ) { targetState ->
-                if (targetState) {
-                    // Show item header
-                    LaunchedEffect(Unit) {
-                        contentFocusRequester.tryRequestFocus()
-                    }
-                    Column(
-                        Modifier.sharedBounds(
-                            rememberSharedContentState(key = "header"),
-                            animatedVisibilityScope = this@AnimatedContent,
-                            enter = slideInVertically { it / 2 } + fadeIn(),
-                            exit = slideOutVertically { it / 2 } + fadeOut(),
-                        ),
-                    ) {
-                        // This box exists so that there is something focusable above the item content
-                        // allowing focus to move up to restore the collection's header
-                        HiddenFocusBox {
-                            itemsContentHasFocus = false
-                        }
-                        if (state.viewOptions.cardViewOptions.showDetails) {
-                            HomePageHeader(
-                                item = focusedItem,
-                                showLogo = preferences.appPreferences.interfacePreferences.showLogos,
-                                modifier =
-                                    Modifier
-                                        .padding(
-                                            start = HeaderUtils.startPadding,
-                                            top = HeaderUtils.topPadding,
-                                            bottom = 8.dp,
-                                        ).height(HeaderUtils.height),
-                            )
-                        }
-                    }
-                } else {
-                    // Show collection header
-                    LaunchedEffect(Unit) {
-                        focusRequester.tryRequestFocus()
-                        focusedItem = state.collection
-                    }
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier =
-                            Modifier
-                                .sharedBounds(
-                                    rememberSharedContentState(key = "header"),
-                                    animatedVisibilityScope = this@AnimatedContent,
-                                    enter = slideInVertically { -it / 2 } + fadeIn(),
-                                    exit = slideOutVertically { -it / 2 } + fadeOut(),
-                                ).padding(bottom = 16.dp)
-                                .fillMaxWidth()
-                                .onFocusChanged {
-                                    if (it.hasFocus) {
-                                        onChangeBackdrop.invoke(state.collection!!)
-                                    }
-                                },
-                    ) {
-                        CollectionDetailsHeader(
-                            collection = state.collection!!,
-                            showLogo = preferences.appPreferences.interfacePreferences.showLogos,
-                            logoImageUrl = state.logoImageUrl,
-                            overviewOnClick = overviewOnClick,
-                            bringIntoViewRequester = bringIntoViewRequester,
-                            modifier =
-                                Modifier
-                                    .padding(
-                                        top = HeaderUtils.topPadding,
-                                        bottom = HeaderUtils.bottomPadding,
-                                    ).height(HeaderUtils.height),
-                        )
-                        CollectionButtons(
-                            state = state,
-                            onSortChange = onSortChange,
-                            onClickPlayAll = onClickPlayAll,
-                            onFilterChange = onFilterChange,
-                            getPossibleFilterValues = getPossibleFilterValues,
-                            onClickViewOptions = onClickViewOptions,
-                            favoriteOnClick = favoriteOnClick,
-                            onConfirmDelete = onConfirmDelete,
-                            canDelete = canDelete,
-                            moreOnClick = moreOnClick,
-                            modifier =
-                                Modifier
-                                    .focusRequester(focusRequester)
-                                    .fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-        }
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .onFocusChanged {
-                        if (it.hasFocus) itemsContentHasFocus = true
-                    }.focusProperties {
-                        up = focusRequester
-                    }.focusRequester(contentFocusRequester),
-        ) {
-            if (state.viewOptions.separateTypes) {
-                CollectionRows(
-                    preferences = preferences,
-                    state = state,
-                    onClickItem = onClickItem,
-                    onLongClickItem = onLongClickItem,
-                    onClickPlay = onClickPlay,
-                    modifier = Modifier.fillMaxSize(),
-                    onFocusPosition = { position ->
-//                        Timber.v("onFocusPosition=%s", position)
-                        focusedItem =
-                            position.let {
-                                val key =
-                                    state.separateItems.keys
-                                        .toList()
-                                        .getOrNull(it.row)
-                                (state.separateItems[key] as? HomeRowLoadingState.Success)?.items?.getOrNull(
-                                    it.column,
-                                )
-                            }
-                    },
-                )
-            } else {
-                CollectionMixedGrid(
-                    preferences = preferences,
-                    state = state,
-                    onClickItem = onClickItem,
-                    onLongClickItem = onLongClickItem,
-                    onClickPlay = onClickPlay,
-                    letterPosition = letterPosition,
-                    modifier = Modifier.fillMaxSize(),
-                    onFocusPosition = {
-                        Timber.v("onFocusPosition=%s", it)
-                        focusedItem = state.items.getOrNull(it.column)
-                    },
-                )
-            }
-        }
-    }
-}

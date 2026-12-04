@@ -22,6 +22,7 @@ import com.github.damontecres.wholphin.ui.letNotEmpty
 import com.github.damontecres.wholphin.ui.util.ResProviderStringProvider
 import com.github.damontecres.wholphin.ui.util.ResStringProvider
 import com.github.damontecres.wholphin.ui.util.StringProvider
+import com.github.damontecres.wholphin.util.audio.OriginalStereoMix
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.MediaSourceInfo
 import org.jellyfin.sdk.model.api.MediaStream
@@ -192,7 +193,18 @@ class StreamChoiceService
                         candidates.firstOrNull { it.isDefault }
                             ?: candidates.firstOrNull()
                     }
-                stream with StreamChoiceReason.UserPreferences
+                // Glassfin: sound that goes out in stereo plays the film's own stereo mix, where
+                // it has one, rather than a downmix of its surround track
+                val originalStereo =
+                    stream
+                        ?.takeIf { prefs.appPreferences.playbackPreferences.overrides.downmixStereo }
+                        ?.let { OriginalStereoMix.find(it, candidates) }
+                if (originalStereo != null) {
+                    Timber.i("Playing the original stereo mix (track %s) instead of track %s", originalStereo.index, stream?.index)
+                    originalStereo with StreamChoiceReason.OriginalStereoMix
+                } else {
+                    stream with StreamChoiceReason.UserPreferences
+                }
             }
 
         /**
@@ -695,6 +707,11 @@ sealed interface StreamChoiceReason {
     data object UserPreferences : StreamChoiceReason {
         override val description: StringProvider =
             ResStringProvider(R.string.profile_specific_settings)
+    }
+
+    /** Glassfin: the film's own stereo mix, chosen over its surround track for stereo output. */
+    data object OriginalStereoMix : StreamChoiceReason {
+        override val description: StringProvider = ResStringProvider(R.string.original_stereo_mix)
     }
 
     data class Series(

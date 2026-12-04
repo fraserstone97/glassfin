@@ -42,6 +42,8 @@ import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +58,7 @@ import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.client.extensions.personsApi
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import timber.log.Timber
 import java.util.UUID
@@ -141,17 +144,22 @@ class SearchViewModel
                     } ?: true
                 val searchableTypes = determineSearchableTypes(excludedSearchableTypes)
                 val possibleSearchableTypes = determineSearchableTypes(emptyList())
-                _state.update {
-                    it.copy(
-                        discoverEnabled = discoverEnabled,
-                        includedSearchableTypes = searchableTypes,
-                        possibleSearchableTypes = possibleSearchableTypes,
-                        excludedSearchableTypes = excludedSearchableTypes,
-                        results =
-                            SnapshotStateMap<BaseItemKind, SearchResult>().apply {
-                                searchableTypes.forEach { put(it, SearchResult.NoQuery) }
-                            },
-                    )
+                // Glassfin: the new results map is made on the main thread. Made here on IO, a
+                // first composition reading state.value at that moment (collectAsState's initial
+                // value) can see a map newer than its snapshot and crash.
+                withContext(Dispatchers.Main) {
+                    _state.update {
+                        it.copy(
+                            discoverEnabled = discoverEnabled,
+                            includedSearchableTypes = searchableTypes,
+                            possibleSearchableTypes = possibleSearchableTypes,
+                            excludedSearchableTypes = excludedSearchableTypes,
+                            results =
+                                SnapshotStateMap<BaseItemKind, SearchResult>().apply {
+                                    searchableTypes.forEach { put(it, SearchResult.NoQuery) }
+                                },
+                        )
+                    }
                 }
             }
         }
@@ -271,7 +279,8 @@ class SearchViewModel
                                         searchTerm = query,
                                         recursive = true,
                                         includeItemTypes = listOf(type),
-                                        fields = SlimItemFields,
+                                        // Glassfin: genres for Top Results' "TV Show · Crime".
+                                        fields = SlimItemFields + ItemFields.GENRES,
                                         limit = SEARCH_LIMIT,
                                         enableTotalRecordCount = false,
                                     )

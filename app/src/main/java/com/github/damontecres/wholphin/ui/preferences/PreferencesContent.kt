@@ -1,11 +1,19 @@
 package com.github.damontecres.wholphin.ui.preferences
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.core.tween
+import com.github.damontecres.wholphin.ui.glass.GlassMotion
+import com.github.damontecres.wholphin.ui.glass.GlassSounds
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.settings.GlassSettingsHeader
+import com.github.damontecres.wholphin.ui.glass.settings.GlassSettingsRow
+import com.github.damontecres.wholphin.ui.glass.settings.GlassSettingsScaffold
+import com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -15,10 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -38,13 +43,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import androidx.tv.material3.surfaceColorAtElevation
 import coil3.SingletonImageLoader
 import coil3.imageLoader
 import com.github.damontecres.wholphin.R
@@ -208,45 +210,32 @@ fun PreferencesContent(
             preferences.autoCheckForUpdates &&
             updateAvailable
 
+    // Glassfin: tvOS's Settings page; the list fades and slides in a little, as a pushed page.
+    GlassSettingsScaffold(title = stringResource(screenTitle), modifier = modifier) { listModifier ->
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn() + slideInHorizontally { it / 2 },
-        exit = fadeOut() + slideOutHorizontally { it / 2 },
-        modifier = modifier,
+        enter = fadeIn(tween(300)) + slideInHorizontally(tween(400, easing = GlassMotion.EaseInOut)) { it / 10 },
+        exit = fadeOut(),
+        modifier = listModifier,
     ) {
         LaunchedEffect(Unit) {
             focusRequester.tryRequestFocus()
         }
-        Column(
-            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)),
-        ) {
-            Text(
-                text = stringResource(screenTitle),
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-            )
+        Column {
             LazyColumn(
                 state = state,
                 horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(SettingsLayout.ROW_GAP.ap),
+                contentPadding = PaddingValues(top = SettingsLayout.FIRST_ROW.ap, bottom = 240.ap),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 serverVersionMessage?.let { message ->
                     item {
-                        ListItem(
-                            selected = false,
-                            enabled = true,
+                        GlassSettingsRow(
+                            title = message,
                             onClick = {},
-                            headlineContent = {
-                                PreferenceTitle(message, color = MaterialTheme.colorScheme.error)
-                            },
-                            modifier = Modifier,
+                            description = message,
+                            titleColor = Color(0xFFFF6961),
                         )
                     }
                 }
@@ -287,17 +276,12 @@ fun PreferencesContent(
                 }
 
                 prefList.forEachIndexed { groupIndex, group ->
+                    if (preferenceScreenOption == PreferenceScreenOption.BASIC && groupIndex == 1) {
+                        // Glassfin: tvOS's Navigation Clicks, at the end of the first group.
+                        item { NavigationClicksRow() }
+                    }
                     item {
-                        Text(
-                            text = stringResource(group.title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Start,
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp, bottom = 4.dp),
-                        )
+                        GlassSettingsHeader(stringResource(group.title))
                     }
                     val groupPreferences =
                         group.preferences +
@@ -580,6 +564,7 @@ fun PreferencesContent(
                                         interactionSource = interactionSource,
                                         possibleValues = players,
                                         selectedIndex = selectedIndex,
+                                        optionLabel = { it.name },
                                         onValueChange = { index ->
                                             scope.launch(ExceptionHandler()) {
                                                 val newValue =
@@ -624,6 +609,7 @@ fun PreferencesContent(
                                         summary = locale.getDisplayName(locale),
                                         onLongClick = null,
                                         interactionSource = interactionSource,
+                                        chevron = true,
                                     )
                                 }
 
@@ -723,6 +709,7 @@ fun PreferencesContent(
             }
         }
     }
+    }
 
     SeerrDialog(
         seerrDialogMode = seerrDialogMode,
@@ -817,10 +804,7 @@ fun PreferencesPage(
                 PreferencesContent(
                     initialPreferences,
                     preferenceScreenOption,
-                    Modifier
-                        .fillMaxWidth(.4f)
-                        .fillMaxHeight()
-                        .align(Alignment.TopEnd),
+                    Modifier.fillMaxSize(),
                 )
             }
         }
@@ -832,3 +816,19 @@ data class CacheUsage(
     val imageMemoryMax: Long,
     val imageDiskUsed: Long,
 )
+
+/** Glassfin: the focus and select sounds, On or Off (tvOS's Settings > Video and Audio). */
+@Composable
+private fun NavigationClicksRow() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(GlassSounds.enabled) }
+    GlassSettingsRow(
+        title = "Navigation Clicks",
+        value = if (on) "On" else "Off",
+        description = "A soft click as you move around and select.",
+        onClick = {
+            on = !on
+            GlassSounds.setEnabled(context, on)
+        },
+    )
+}

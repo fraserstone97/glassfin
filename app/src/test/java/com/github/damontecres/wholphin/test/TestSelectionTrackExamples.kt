@@ -41,6 +41,8 @@ class TestSelectionTrackExamples {
                 audioIndex = audioIndex,
                 subtitleIndex = subtitleIndex,
                 source = builder.buildMediaSourceInfo(),
+                // MPV loads only the chosen sidecar, as in TracksChangedListener
+                anyExternal = playerBackend == PlayerBackend.MPV,
             ).also(onResult)
     }
 

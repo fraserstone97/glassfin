@@ -14,7 +14,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -42,7 +41,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.acra.ACRA
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.Response
 import org.jellyfin.sdk.model.api.BaseItemDto
@@ -205,24 +203,22 @@ fun Modifier.playSoundOnFocus(enabled: Boolean): Modifier {
     if (!enabled) {
         return this
     }
+    // Glassfin: the same glassy tick as everywhere else, under the one Navigation Clicks switch.
     val context = LocalContext.current
-    val audioManager =
-        remember {
-            context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        }
     return onFocusChanged {
         if (it.isFocused) {
-            audioManager.playSoundEffect(AudioManager.FX_FOCUS_NAVIGATION_UP)
+            com.github.damontecres.wholphin.ui.glass.GlassSounds.move(context, 0.5f)
         }
     }
 }
 
+@Suppress("UNUSED_PARAMETER")
 fun playOnClickSound(
     context: Context,
     effectType: Int = AudioManager.FX_KEY_CLICK,
 ) {
-    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    audioManager.playSoundEffect(effectType)
+    // Glassfin: Glass Home's select sound, under the Navigation Clicks switch.
+    com.github.damontecres.wholphin.ui.glass.GlassSounds.select(context)
 }
 
 /**
@@ -402,15 +398,6 @@ fun equalsNotNull(
     a: Any?,
     b: Any?,
 ) = a != null && b != null && a == b
-
-fun logTab(
-    name: String,
-    tabIndex: Int,
-) {
-    val info = "$tabIndex, $name"
-    Timber.i("Current tab: $info")
-    ACRA.errorReporter.putCustomData("tabInfo", info)
-}
 
 suspend fun <T> onMain(block: suspend CoroutineScope.() -> T) = withContext(WholphinDispatchers.Main, block)
 

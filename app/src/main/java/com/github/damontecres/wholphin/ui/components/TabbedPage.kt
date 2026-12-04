@@ -2,14 +2,23 @@ package com.github.damontecres.wholphin.ui.components
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import com.github.damontecres.wholphin.ui.glass.GlassMotion
+import com.github.damontecres.wholphin.ui.glass.GlassTabBar
+import com.github.damontecres.wholphin.ui.glass.LocalGlassTopInset
+import com.github.damontecres.wholphin.ui.glass.TAB_BAR_CONTENT_TOP
+import com.github.damontecres.wholphin.ui.glass.TAB_BAR_Y
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.chromeVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.runtime.Composable
@@ -18,7 +27,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.foundation.focusGroup
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -153,31 +164,15 @@ fun TabbedPage(
     showTabs: Boolean = true,
     tabContent: @Composable (Int, TabDetails) -> Unit,
 ) {
-    val endPadding =
-        remember(isShowClock) {
-            if (isShowClock) {
-                184.dp
-            } else {
-                0.dp
-            }
-        }
-    Column(
+    val titles = tabs.map { it.title.getString() }
+    GlassTabbedLayout(
+        titles = titles,
+        selected = selectedTabIndex,
+        onSelect = updateSelectedTabIndex,
+        focusRequesters = remember(tabs) { tabs.map { it.tabFocusRequester } },
+        showTabs = showTabs,
         modifier = modifier,
     ) {
-        AnimatedVisibility(
-            showTabs,
-            enter = expandVertically(),
-            exit = shrinkVertically(),
-        ) {
-            TabRow(
-                selectedTabIndex = selectedTabIndex,
-                modifier =
-                    Modifier
-                        .padding(top = 16.dp, bottom = 16.dp, end = endPadding),
-                tabs = tabs,
-                onClick = updateSelectedTabIndex,
-            )
-        }
         selectedTabIndex.let { tabIndex ->
             if (tabIndex in tabs.indices) {
                 tabContent.invoke(tabIndex, tabs[tabIndex])
@@ -198,36 +193,21 @@ fun <T> KeyedTabbedPage(
     showTabs: Boolean = true,
     tabContent: @Composable (T, TabDetails) -> Unit,
 ) {
-    val endPadding =
-        remember(isShowClock) {
-            if (isShowClock) {
-                184.dp
-            } else {
-                0.dp
-            }
-        }
-    Column(
+    val keys = remember(tabs) { tabs.keys.filterNotNull().toList() }
+    val titles = keys.map { tabs[it]!!.title.getString() }
+    GlassTabbedLayout(
+        titles = titles,
+        selected = keys.indexOf(selectedTabKey),
+        onSelect = { updateSelectedTabKey(keys[it]) },
+        focusRequesters = remember(tabs) { keys.map { tabs[it]!!.tabFocusRequester } },
+        showTabs = showTabs,
         modifier = modifier,
     ) {
-        AnimatedVisibility(
-            showTabs,
-            enter = expandVertically(),
-            exit = shrinkVertically(),
-        ) {
-            KeyedTabRow(
-                selectedTabKey = selectedTabKey,
-                modifier =
-                    Modifier
-                        .padding(top = 16.dp, bottom = 16.dp, end = endPadding),
-                tabs = tabs,
-                onClick = updateSelectedTabKey,
-            )
-        }
         AnimatedContent(
             targetState = selectedTabKey,
             transitionSpec = {
-                (fadeIn(animationSpec = tween(300, delayMillis = 100)))
-                    .togetherWith(fadeOut(animationSpec = tween(200)))
+                fadeIn(animationSpec = tween(GlassMotion.TAB_FADE_MS))
+                    .togetherWith(fadeOut(animationSpec = tween(GlassMotion.TAB_FADE_MS)))
             },
         ) { tabKey ->
             val tab = tabs[tabKey]
@@ -237,5 +217,58 @@ fun <T> KeyedTabbedPage(
                 DelayedLoadingPage(focusEnabled = false)
             }
         }
+    }
+}
+
+/**
+ * Glassfin: the page fills the screen and the tvOS tab bar floats over it, centred at the top and
+ * level with the sidebar pill. Content leaves [LocalGlassTopInset] free at its top; Glassfin's own
+ * layouts scroll under the bar, which fades while the page is scrolled ([showTabs] false) and comes
+ * back when focus returns to it.
+ */
+@Composable
+private fun GlassTabbedLayout(
+    titles: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    focusRequesters: List<FocusRequester>,
+    showTabs: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var barFocused by remember { mutableStateOf(false) }
+    val contentFocus = remember { FocusRequester() }
+    val chrome = com.github.damontecres.wholphin.ui.glass.nav.LocalGlassChrome.current
+    // A new tab starts at its top.
+    androidx.compose.runtime.LaunchedEffect(selected) { chrome.scrolled = false }
+    Box(modifier = modifier.fillMaxSize()) {
+        CompositionLocalProvider(
+            LocalGlassTopInset provides TAB_BAR_CONTENT_TOP.ap,
+            com.github.damontecres.wholphin.ui.glass.LocalGlassTabBarFocused provides { barFocused },
+        ) {
+            // One group for the page, so Down from the bar comes back to where you were in it
+            // (tvOS's focus memory) and Left from the first tab opens the sidebar rather than
+            // dropping onto a control under the bar.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .focusRequester(contentFocus)
+                    .focusRestorer()
+                    .focusGroup(),
+            ) { content() }
+        }
+        GlassTabBar(
+            titles = titles,
+            selected = selected,
+            onSelect = onSelect,
+            focusRequesters = focusRequesters,
+            onFocusChange = { barFocused = it },
+            onDown = { runCatching { contentFocus.requestFocus() }.getOrDefault(false) },
+            modifier =
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = TAB_BAR_Y.ap)
+                    .chromeVisibility((showTabs && !chrome.scrolled) || barFocused),
+        )
     }
 }

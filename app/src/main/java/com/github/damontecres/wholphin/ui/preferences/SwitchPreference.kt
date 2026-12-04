@@ -4,9 +4,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.tv.material3.ListItem
+import androidx.compose.ui.res.stringResource
+import com.github.damontecres.wholphin.R
+import com.github.damontecres.wholphin.ui.glass.settings.GlassSettingsRow
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Switch
 import androidx.tv.material3.SwitchColors
 import androidx.tv.material3.SwitchDefaults
 import com.github.damontecres.wholphin.preferences.AppThemeColors
@@ -42,25 +43,21 @@ fun SwitchPreference(
     onLongClick: (() -> Unit)? = null,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
-    ListItem(
-        selected = false,
+    // Glassfin: tvOS toggles are text ("On"/"Off") that flips in place, with no switch. A short
+    // summary other than Enabled/Disabled ("Show", "Automatic") is the value itself; a long one
+    // describes the row in the left pane.
+    val enabledText = stringResource(R.string.enabled)
+    val disabledText = stringResource(R.string.disabled)
+    val plain = summary == null || summary == enabledText || summary == disabledText
+    val short = !plain && summary!!.length <= 14
+    GlassSettingsRow(
+        title = title,
         onClick = onClick,
-        onLongClick = onLongClick,
-        headlineContent = {
-            PreferenceTitle(title)
-        },
-        supportingContent = {
-            PreferenceSummary(summary)
-        },
-        trailingContent = {
-            Switch(
-                checked = value,
-                onCheckedChange = { onClick.invoke() },
-                colors = SwitchColors(),
-            )
-        },
-        interactionSource = interactionSource,
         modifier = modifier,
+        value = if (short) summary else if (value) "On" else "Off",
+        description = summary.takeIf { !plain && !short },
+        onLongClick = onLongClick,
+        interactionSource = interactionSource,
     )
 }
 

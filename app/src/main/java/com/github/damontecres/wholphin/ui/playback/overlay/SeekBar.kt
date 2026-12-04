@@ -18,7 +18,11 @@ package com.github.damontecres.wholphin.ui.playback.overlay
  * limitations under the License.
  */
 
-import androidx.compose.animation.core.animateDpAsState
+import com.github.damontecres.wholphin.ui.glass.ap
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,7 +31,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,12 +42,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.MaterialTheme
 import com.github.damontecres.wholphin.ui.playback.ControllerViewState
 import com.github.damontecres.wholphin.ui.playback.calculateSeekAccelerationMultiplier
 import com.github.damontecres.wholphin.ui.playback.isDpadLeft
@@ -200,23 +201,20 @@ private fun SeekBarDisplay(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val color = MaterialTheme.colorScheme.border
-    val onSurface = MaterialTheme.colorScheme.onSurface
 
     val isFocused by interactionSource.collectIsFocusedAsState()
     var leftHandledByRepeat by remember { mutableStateOf(false) }
     var rightHandledByRepeat by remember { mutableStateOf(false) }
-    val animatedIndicatorHeight by animateDpAsState(
-        targetValue = 6.dp.times((if (isFocused) 2f else 1f)),
-    )
+    // Glassfin: tvOS's 14 px capsule track, a touch thicker with a playhead when focused. The box
+    // keeps one height so the times under it never move.
+    val thickness by animateFloatAsState(if (isFocused) 1f else 0f, tween(200), label = "bar")
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Canvas(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .height(animatedIndicatorHeight)
-                    .padding(horizontal = 4.dp)
+                    .height(20.ap)
                     .onPreviewKeyEvent { event ->
                         if (!isDpadLeft(event) && !isDpadRight(event)) {
                             Timber.v("Ignoring %s", event)
@@ -283,45 +281,23 @@ private fun SeekBarDisplay(
                         }
                     }.focusable(enabled = enabled, interactionSource = interactionSource),
             onDraw = {
-                val yOffset = size.height.div(2)
-                drawLine(
-                    color = onSurface.copy(alpha = 0.25f),
-                    start = Offset(x = 0f, y = yOffset),
-                    end = Offset(x = size.width, y = yOffset),
-                    strokeWidth = size.height,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = onSurface.copy(alpha = .65f),
-                    start = Offset(x = 0f, y = yOffset),
-                    end =
-                        Offset(
-                            x = size.width.times(bufferedProgress),
-                            y = yOffset,
-                        ),
-                    strokeWidth = size.height,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = color,
-                    start = Offset(x = 0f, y = yOffset),
-                    end =
-                        Offset(
-                            x = size.width.times(progress),
-                            y = yOffset,
-                        ),
-                    strokeWidth = size.height,
-                    cap = StrokeCap.Round,
-                )
-                drawCircle(
-                    color = Color.White,
-                    radius = size.height + 2,
-                    center =
-                        Offset(
-                            x = size.width.times(progress),
-                            y = yOffset,
-                        ),
-                )
+                val h = (14 + 6 * thickness).ap.toPx()
+                val top = (size.height - h) / 2
+                val r = CornerRadius(h / 2)
+                val w = size.width
+                drawRoundRect(Color.White.copy(alpha = 0.22f), Offset(0f, top), Size(w, h), r)
+                if (bufferedProgress > 0f) {
+                    val bw = (w * bufferedProgress.coerceIn(0f, 1f)).coerceAtLeast(h)
+                    drawRoundRect(Color.White.copy(alpha = 0.2f), Offset(0f, top), Size(bw, h), r)
+                }
+                val px = w * progress.coerceIn(0f, 1f)
+                drawRoundRect(Color.White.copy(alpha = 0.92f), Offset(0f, top), Size(px.coerceAtLeast(h), h), r)
+                if (thickness > 0f) {
+                    val knob = 13.ap.toPx() * thickness
+                    val cx = px.coerceIn(knob, w - knob)
+                    drawCircle(Color.Black.copy(alpha = 0.25f * thickness), knob + 2.ap.toPx(), Offset(cx, size.height / 2 + 2.ap.toPx()))
+                    drawCircle(Color.White, knob, Offset(cx, size.height / 2))
+                }
             },
         )
     }

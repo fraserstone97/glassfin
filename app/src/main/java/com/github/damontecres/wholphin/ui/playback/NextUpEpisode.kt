@@ -1,5 +1,29 @@
 package com.github.damontecres.wholphin.ui.playback
 
+import com.github.damontecres.wholphin.ui.glass.semibold
+import com.github.damontecres.wholphin.ui.glass.regular
+import com.github.damontecres.wholphin.ui.glass.formatRuntime
+import com.github.damontecres.wholphin.ui.glass.bold
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.LockupShape
+import com.github.damontecres.wholphin.ui.glass.Lockup
+import com.github.damontecres.wholphin.ui.glass.GlassType
+import com.github.damontecres.wholphin.ui.glass.GlassImage
+import com.github.damontecres.wholphin.ui.glass.GlassIcons
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -29,10 +53,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Card
@@ -49,8 +69,6 @@ import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.ui.AppColors
 import com.github.damontecres.wholphin.ui.AspectRatios
 import com.github.damontecres.wholphin.ui.PreviewTvSpec
-import com.github.damontecres.wholphin.ui.dot
-import com.github.damontecres.wholphin.ui.formatDuration
 import com.github.damontecres.wholphin.ui.formatTime
 import com.github.damontecres.wholphin.ui.theme.WholphinTheme
 import com.github.damontecres.wholphin.ui.tryRequestFocus
@@ -62,7 +80,8 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
 /**
- * Layout for showing the next up episode during playback
+ * Glassfin: the end-of-episode Next Episode panel under the shrunken video, in tvOS's manner: the
+ * next still as a lockup with a countdown ring, then its episode line, title, synopsis and length.
  */
 @Composable
 fun NextUpEpisode(
@@ -74,95 +93,129 @@ fun NextUpEpisode(
     modifier: Modifier = Modifier,
     aspectRatio: Float = AspectRatios.WIDE,
     runtime: Duration? = null,
+    countdownFrom: Duration? = null,
+    episodeLine: String? = null,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.tryRequestFocus() }
-    Box(
-        modifier = modifier,
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(56.ap),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.padding(horizontal = 80.ap),
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier =
+        val shape = LockupShape.Landscape
+        Lockup(
+            shape = shape,
+            onClick = onClick,
+            reserveCaption = false,
+            description = listOfNotNull("Play next episode", title).joinToString(", "),
+            focusRequester = focusRequester,
+        ) { state ->
+            Box(
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.next_up) + "...",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(32.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(8.dp),
+                    .background(Color.White.copy(alpha = 0.08f)),
+                contentAlignment = Alignment.Center,
             ) {
-                NextUpCard(
-                    imageUrl = imageUrl,
-                    onClick = onClick,
-                    timeLeft = timeLeft,
-                    interactionSource = interactionSource,
-                    modifier =
-                        Modifier
-                            .fillMaxHeight()
-                            .aspectRatio(aspectRatio.coerceAtLeast(AspectRatios.MIN))
-//                            .fillMaxSize()
-//                            .weight(1f)
-                            .focusRequester(focusRequester),
+                GlassImage(imageUrl)
+                CountdownDisc(timeLeft = timeLeft, total = countdownFrom)
+            }
+        }
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.ap),
+            modifier = Modifier.weight(1f),
+        ) {
+            BasicText(
+                text = "NEXT EPISODE",
+                style = GlassType.Caption1.semibold,
+                color = { Color.White.copy(alpha = 0.55f) },
+            )
+            episodeLine?.let {
+                BasicText(
+                    text = it,
+                    style = GlassType.Callout.semibold,
+                    color = { Color.White.copy(alpha = 0.7f) },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier =
-                        Modifier
-                            .fillMaxHeight()
-                            .weight(1f),
-                ) {
-                    Text(
-                        text = title ?: "",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier,
-                    )
-                    Text(
-                        text = description ?: "",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier,
-                    )
-                    runtime?.let {
-                        val context = LocalContext.current
-                        val resources = LocalResources.current
-                        val now by LocalClock.current.now
-                        val text =
-                            remember(now, runtime) {
-                                buildAnnotatedString {
-                                    append(resources.formatDuration(runtime))
-                                    dot()
-                                    val endsAt = now.plus(runtime.toJavaDuration())
-                                    val endTimeStr = formatTime(context, endsAt)
-                                    append(resources.getString(R.string.ends_at, endTimeStr))
-                                }
-                            }
-                        Text(
-                            text = text,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier =
-                                Modifier
-                                    .padding(top = 4.dp)
-                                    .align(Alignment.Start),
-                        )
+            }
+            BasicText(
+                text = title ?: "",
+                style = GlassType.Title3.bold,
+                color = { Color.White },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!description.isNullOrBlank()) {
+                BasicText(
+                    text = description,
+                    style = GlassType.Body.regular,
+                    color = { Color.White.copy(alpha = 0.7f) },
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.ap),
+                )
+            }
+            runtime?.let {
+                val context = LocalContext.current
+                val now by LocalClock.current.now
+                val text =
+                    remember(now, runtime) {
+                        val endsAt = now.plus(runtime.toJavaDuration())
+                        "${formatRuntime(runtime) ?: ""} · " +
+                            context.getString(R.string.ends_at, formatTime(context, endsAt))
                     }
-                }
+                BasicText(
+                    text = text,
+                    style = GlassType.Caption1,
+                    color = { Color.White.copy(alpha = 0.55f) },
+                    maxLines = 1,
+                    modifier = Modifier.padding(top = 6.ap),
+                )
+            }
+        }
+    }
+}
+
+/** A dark disc on the still: a white ring running down with the seconds left, else a play glyph. */
+@Composable
+private fun CountdownDisc(
+    timeLeft: Duration?,
+    total: Duration?,
+) {
+    val measurer = rememberTextMeasurer()
+    val style = GlassType.Title3.bold
+    val counting = timeLeft != null && timeLeft > Duration.ZERO
+    val fraction =
+        if (counting && total != null && total > Duration.ZERO) {
+            (timeLeft!!.inWholeMilliseconds.toFloat() / total.inWholeMilliseconds).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+    val ring by animateFloatAsState(fraction, tween(1000, easing = LinearEasing), label = "countdown")
+    val play = rememberVectorPainter(GlassIcons.Play)
+    Canvas(Modifier.size(96.ap)) {
+        val u = density / 2f
+        val r = size.minDimension / 2
+        drawCircle(Color.Black.copy(alpha = 0.5f), r)
+        if (counting) {
+            val sw = 5f * u
+            drawCircle(Color.White.copy(alpha = 0.25f), r - sw, style = Stroke(sw))
+            drawArc(
+                Color.White,
+                startAngle = -90f,
+                sweepAngle = 360f * ring,
+                useCenter = false,
+                topLeft = Offset(sw, sw),
+                size = Size(size.width - 2 * sw, size.height - 2 * sw),
+                style = Stroke(sw, cap = StrokeCap.Round),
+            )
+            val t = measurer.measure(timeLeft!!.inWholeSeconds.toString(), style)
+            drawText(t, color = Color.White, topLeft = Offset(center.x - t.size.width / 2f, center.y - t.size.height / 2f))
+        } else {
+            val g = 44f * u
+            translate(center.x - g / 2 + 3f * u, center.y - g / 2) {
+                with(play) { draw(Size(g, g), colorFilter = ColorFilter.tint(Color.White)) }
             }
         }
     }

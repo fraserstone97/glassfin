@@ -389,55 +389,14 @@ internal object Options {
             valueToIndex = { it.ordinal },
         )
 
+    // Glassfin: Home uses Apple's fixed tile sizes, so only the options that change what Glass
+    // Home draws are offered: a shelf's shape (posters, landscape stills or squares). Height,
+    // spacing, titles, image type and content scale did nothing there and are left out.
     val OPTIONS =
         listOf(
             PreferenceGroup(
                 title = R.string.general,
-                preferences =
-                    listOf(
-                        ViewOptionsCardHeight,
-                        ViewOptionsSpacing,
-                        ViewOptionsShowTitles,
-                        ViewOptionsImageType,
-                        ViewOptionsAspectRatio,
-                        ViewOptionsContentScale,
-                        ViewOptionsUseSeries,
-                    ),
-            ),
-            PreferenceGroup(
-                title = R.string.more,
-                preferences =
-                    listOf(
-//                      ViewOptionsApplyAll,
-                        ViewOptionsUseThumb,
-                        ViewOptionsReset,
-                    ),
-            ),
-        )
-
-    val OPTIONS_EPISODES =
-        listOf(
-            PreferenceGroup(
-                title = R.string.general,
-                preferences =
-                    listOf(
-                        ViewOptionsCardHeight,
-                        ViewOptionsSpacing,
-                        ViewOptionsShowTitles,
-                        ViewOptionsImageType,
-                        ViewOptionsAspectRatio,
-                        ViewOptionsContentScale,
-                    ),
-            ),
-            PreferenceGroup(
-                title = R.string.for_episodes,
-                preferences =
-                    listOf(
-                        ViewOptionsUseSeries,
-                        ViewOptionsEpisodeImageType,
-                        ViewOptionsEpisodeAspectRatio,
-                        ViewOptionsEpisodeContentScale,
-                    ),
+                preferences = listOf(ViewOptionsAspectRatio),
             ),
             PreferenceGroup(
                 title = R.string.more,
@@ -449,16 +408,9 @@ internal object Options {
             ),
         )
 
-    val GENRE_OPTIONS =
-        listOf(
-            PreferenceGroup(
-                title = R.string.general,
-                preferences =
-                    listOf(
-                        ViewOptionsCardHeight,
-                        ViewOptionsSpacing,
-                        ViewOptionsReset,
-                    ),
-            ),
-        )
+    /** Continue Watching / Next Up are always Apple's landscape Up Next tiles. */
+    val OPTIONS_EPISODES = emptyList<PreferenceGroup<HomeRowViewOptions>>()
+
+    /** Genre rows are always Apple's category tiles. */
+    val GENRE_OPTIONS = emptyList<PreferenceGroup<HomeRowViewOptions>>()
 }

@@ -402,6 +402,7 @@ class TestTrackSelection {
                 audioIndex = 1,
                 subtitleIndex = 4,
                 source = source,
+                anyExternal = true, // MPV loads only the chosen sidecar
             ).also { result ->
                 Assert.assertTrue(result.bothSelected)
                 Assert.assertEquals("1:1", result.trackSelectionParameters.getAudioOverride()?.id)
@@ -415,6 +416,7 @@ class TestTrackSelection {
                 audioIndex = 2,
                 subtitleIndex = 4,
                 source = source,
+                anyExternal = true, // MPV loads only the chosen sidecar
             ).also { result ->
                 Assert.assertTrue(result.bothSelected)
                 Assert.assertEquals("2:2", result.trackSelectionParameters.getAudioOverride()?.id)
@@ -428,6 +430,7 @@ class TestTrackSelection {
                 audioIndex = 1,
                 subtitleIndex = TrackIndex.DISABLED,
                 source = source,
+                anyExternal = true, // MPV loads only the chosen sidecar
             ).also { result ->
                 Assert.assertTrue(result.bothSelected)
                 Assert.assertEquals("1:1", result.trackSelectionParameters.getAudioOverride()?.id)
@@ -517,6 +520,7 @@ class TestTrackSelection {
                 audioIndex = 2,
                 subtitleIndex = 0,
                 source = source,
+                anyExternal = true, // MPV loads only the chosen sidecar
             ).also { result ->
                 Assert.assertTrue(result.bothSelected)
                 Assert.assertEquals("1:1", result.trackSelectionParameters.getAudioOverride()?.id)
@@ -530,6 +534,7 @@ class TestTrackSelection {
                 audioIndex = 3,
                 subtitleIndex = 0,
                 source = source,
+                anyExternal = true, // MPV loads only the chosen sidecar
             ).also { result ->
                 Assert.assertTrue(result.bothSelected)
                 Assert.assertEquals("2:2", result.trackSelectionParameters.getAudioOverride()?.id)
@@ -580,6 +585,7 @@ class TestTrackSelection {
                 audioIndex = 3,
                 subtitleIndex = 0,
                 source = source,
+                anyExternal = true, // MPV loads only the chosen sidecar
             ).also { result ->
                 Assert.assertTrue(result.audioSelected)
                 Assert.assertTrue(result.subtitleSelected)
@@ -595,6 +601,7 @@ class TestTrackSelection {
                 audioIndex = 3,
                 subtitleIndex = 5,
                 source = source,
+                anyExternal = true, // MPV loads only the chosen sidecar
             ).also { result ->
                 Assert.assertTrue(result.audioSelected)
                 Assert.assertTrue(result.subtitleSelected)
@@ -741,6 +748,7 @@ class TestTrackSelection {
                 audioIndex = 3,
                 subtitleIndex = TrackIndex.DISABLED,
                 source = source,
+                anyExternal = true, // MPV loads only the chosen sidecar
             ).also { result ->
                 Assert.assertTrue(result.bothSelected)
                 Assert.assertEquals("2:2", result.trackSelectionParameters.getAudioOverride()?.id)

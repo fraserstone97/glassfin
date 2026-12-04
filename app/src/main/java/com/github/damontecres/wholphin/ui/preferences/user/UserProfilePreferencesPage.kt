@@ -7,17 +7,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -36,25 +30,21 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import androidx.tv.material3.surfaceColorAtElevation
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.JellyfinUserPreferences
 import com.github.damontecres.wholphin.preferences.AppChoicePreference
 import com.github.damontecres.wholphin.preferences.AppPreference
 import com.github.damontecres.wholphin.preferences.SubtitleModePreference
 import com.github.damontecres.wholphin.preferences.UserProfileSettings
-import com.github.damontecres.wholphin.ui.components.BasicDialog
 import com.github.damontecres.wholphin.ui.ifElse
 import com.github.damontecres.wholphin.ui.preferences.ChoicePreference
 import com.github.damontecres.wholphin.ui.preferences.ClickPreference
 import com.github.damontecres.wholphin.ui.preferences.ComposablePreference
 import com.github.damontecres.wholphin.ui.preferences.PreferenceValidation
 import com.github.damontecres.wholphin.ui.tryRequestFocus
+import com.github.damontecres.wholphin.ui.glass.ap
 import org.jellyfin.sdk.model.api.SubtitlePlaybackMode
 import timber.log.Timber
 
@@ -65,15 +55,12 @@ import timber.log.Timber
  */
 @Composable
 fun UserProfilePreferencesPage(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.background),
-    ) {
-        UserProfilePreferencesContent(
-            Modifier
-                .fillMaxWidth(.4f)
-                .fillMaxHeight()
-                .align(Alignment.TopEnd),
-        )
+    // Glassfin: a tvOS Settings page.
+    com.github.damontecres.wholphin.ui.glass.settings.GlassSettingsScaffold(
+        title = stringResource(R.string.profile_specific_settings),
+        modifier = modifier,
+    ) { listModifier ->
+        UserProfilePreferencesContent(listModifier)
     }
 }
 
@@ -109,38 +96,17 @@ fun UserProfilePreferencesContent(
         LaunchedEffect(Unit) {
             focusRequester.tryRequestFocus()
         }
-        Column(
-            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)),
-        ) {
-            Text(
-                text = stringResource(R.string.profile_specific_settings),
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-            )
+        Column {
             LazyColumn(
                 state = state,
                 horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(0.dp),
-                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout.ROW_GAP.ap),
+                contentPadding = PaddingValues(top = com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout.FIRST_ROW.ap, bottom = 240.ap),
                 modifier = Modifier,
             ) {
                 UserProfileSettings.Preferences.forEachIndexed { groupIndex, group ->
                     item {
-                        Text(
-                            text = stringResource(group.title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Start,
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp, bottom = 4.dp),
-                        )
+                        com.github.damontecres.wholphin.ui.glass.settings.GlassSettingsHeader(stringResource(group.title))
                     }
                     val groupPreferences =
                         group.preferences +
@@ -274,9 +240,10 @@ fun UserProfilePreferencesContent(
         }
     }
     showPreferredLanguageDialog?.let { isAudio ->
-        BasicDialog(
+        com.github.damontecres.wholphin.ui.glass.GlassMenuDialog(
             onDismissRequest = { showPreferredLanguageDialog = null },
-            elevation = 3.dp,
+            alignment = androidx.compose.ui.Alignment.Center,
+            dim = 0.3f,
         ) {
             val lang = if (isAudio) audioLanguagePref else subtitleLanguagePref
             FilterableLanguagePreference(
@@ -301,10 +268,6 @@ fun UserProfilePreferencesContent(
                     }
                     showPreferredLanguageDialog = null
                 },
-                modifier =
-                    Modifier
-                        .padding(16.dp)
-                        .fillMaxSize(),
             )
         }
     }

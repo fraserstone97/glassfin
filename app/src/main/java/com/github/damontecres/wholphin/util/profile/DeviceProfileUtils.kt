@@ -61,7 +61,62 @@ val supportedAudioCodecs =
 //    )
 // }
 
+/** Whether this device can decode AC3 itself (TVs with a Dolby decoder can; the emulator can't). */
+private fun hasAc3Decoder(): Boolean =
+    try {
+        android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            !info.isEncoder && info.supportedTypes.any { it.equals("audio/ac3", ignoreCase = true) }
+        }
+    } catch (_: Exception) {
+        false
+    }
+
 private fun Size.min(min: Int) = if (min > 0 && height > min) Size(width, min) else this
+
+/**
+ * Glassfin: the HDR picture formats this screen can't show, from the HDR types the display
+ * reports ([android.view.Display.HdrCapabilities]), so the server converts them instead of the
+ * picture arriving washed out or in the wrong colours. A screen that reports no HDR at all gets
+ * everything as SDR; one without Dolby Vision gets profile 5 converted, as it has no HDR10
+ * picture underneath (profiles 7 and 8 fall back to theirs on the TV). Null, when the display
+ * can't be read, changes nothing.
+ */
+fun rangesTheDisplayCantShow(
+    displayHdrTypes: Set<Int>?,
+    jellyfinTenEleven: Boolean,
+): Set<String> =
+    when {
+        displayHdrTypes == null -> {
+            emptySet()
+        }
+
+        displayHdrTypes.isEmpty() -> {
+            buildSet {
+                add(WholphinVideoRangeType.HDR10.serialName)
+                add(WholphinVideoRangeType.HDR10_PLUS.serialName)
+                add(WholphinVideoRangeType.HLG.serialName)
+                add(WholphinVideoRangeType.DOVI.serialName)
+                add(WholphinVideoRangeType.DOVI_WITH_HDR10.serialName)
+                add(WholphinVideoRangeType.DOVI_WITH_HLG.serialName)
+                if (jellyfinTenEleven) {
+                    add(WholphinVideoRangeType.DOVI_WITH_HDR10_PLUS.serialName)
+                    add(WholphinVideoRangeType.DOVI_WITH_EL.serialName)
+                    add(WholphinVideoRangeType.DOVI_WITH_EL_HDR10_PLUS.serialName)
+                }
+            }
+        }
+
+        HDR_TYPE_DOLBY_VISION !in displayHdrTypes -> {
+            setOf(WholphinVideoRangeType.DOVI.serialName)
+        }
+
+        else -> {
+            emptySet()
+        }
+    }
+
+/** [android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION] */
+private const val HDR_TYPE_DOLBY_VISION = 1
 
 fun createDeviceProfile(
     mediaTest: MediaCodecCapabilitiesTest,
@@ -76,14 +131,20 @@ fun createDeviceProfile(
     forceEnabledHdr: Set<String>,
     forceDisabledHdr: Set<String>,
     maxResolution: Int,
+    inAppStereoMix: Boolean = false,
+    displayCantShow: Set<String> = emptySet(),
 ) = buildDeviceProfile {
+    // Glassfin: with the in-app stereo mix (FFmpeg decodes every surround format here) the server
+    // is asked for the file's own sound, so it neither downmixes nor re-encodes it, and the
+    // picture can play straight from the file
+    val serverDownmix = downMixAudio && !inAppStereoMix
     val allowedAudioCodecs =
         when {
-            downMixAudio -> {
+            serverDownmix -> {
                 downmixSupportedAudioCodecs
             }
 
-            !isAC3Enabled -> {
+            !isAC3Enabled && !inAppStereoMix -> {
                 supportedAudioCodecs
                     .filterNot { it == Codec.Audio.EAC3 || it == Codec.Audio.AC3 }
                     .toTypedArray()
@@ -149,6 +210,15 @@ fun createDeviceProfile(
 
         if (preferAc3ForSurround) {
             audioCodec(Codec.Audio.AC3)
+        } else if (inAppStereoMix) {
+            // When the picture has to be converted, keep the sound surround (copied if it fits
+            // in the stream, AC3 5.1 otherwise) for the app's own mix
+            audioCodec(Codec.Audio.AC3, Codec.Audio.EAC3, Codec.Audio.AAC, Codec.Audio.MP3)
+        } else if (serverDownmix && hasAc3Decoder()) {
+            // Glassfin: a stereo-only setup tuned on the server's stereo AC3 downmix, which is
+            // what Wholphin 1.0.9 asked for whatever its "Device supports AC3" switch said. Keep
+            // it, as long as this device can decode AC3 itself.
+            audioCodec(Codec.Audio.AC3, Codec.Audio.AAC, Codec.Audio.MP3)
         } else {
             audioCodec(*allowedAudioCodecs)
         }
@@ -484,7 +554,7 @@ fun createDeviceProfile(
                     if (!mediaTest.supportsAV1HDR10()) add(WholphinVideoRangeType.HDR10.serialName)
                 }
             }
-        } - forceEnabledHdr + forceDisabledHdr
+        } - forceEnabledHdr + forceDisabledHdr + displayCantShow
 
     val unsupportedRangeTypesHevc =
         buildSet {
@@ -516,7 +586,7 @@ fun createDeviceProfile(
                 add(WholphinVideoRangeType.DOVI_WITH_HDR10_PLUS.serialName)
                 add(WholphinVideoRangeType.DOVI_WITH_EL_HDR10_PLUS.serialName)
             }
-        } - forceEnabledHdr + forceDisabledHdr
+        } - forceEnabledHdr + forceDisabledHdr + displayCantShow
 
     // Display
     // Note: The codec profiles use a workaround to create correct behavior
@@ -589,7 +659,7 @@ fun createDeviceProfile(
         type = CodecType.VIDEO_AUDIO
 
         conditions {
-            ProfileConditionValue.AUDIO_CHANNELS lowerThanOrEquals if (downMixAudio) 2 else 8
+            ProfileConditionValue.AUDIO_CHANNELS lowerThanOrEquals if (serverDownmix) 2 else 8
         }
     }
 

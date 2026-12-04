@@ -228,9 +228,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         viewModel.appStart(intent)
+        com.github.damontecres.wholphin.ui.glass.GlassSounds.init(this)
+        com.github.damontecres.wholphin.ui.glass.GlassDebug.register(this)
         setContent {
             MaterialTheme(colorScheme = PurpleThemeColors.darkScheme) {
-                Surface(Modifier.fillMaxSize()) {
+                // Glassfin: transparent, as the window's own black is the one fill under every
+                // page (each extra full-screen fill costs the TV's GPU a pass every frame).
+                Surface(
+                    Modifier.fillMaxSize(),
+                    colors =
+                        androidx.tv.material3.SurfaceDefaults.colors(
+                            containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                ) {
                     val userPreferences by userPreferencesService.flow.collectAsState(null)
                     if (userPreferences == null) {
                         // Show loading page if it is taking a while to get app preferences
@@ -287,6 +298,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Glassfin: remember the remote's last direction (tile tilt, focus ticks) and play the
+        // Back click.
+        com.github.damontecres.wholphin.ui.glass.GlassInput.onKey(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE)
+        ) {
+            com.github.damontecres.wholphin.ui.glass.GlassSounds.back(this)
+        }
         if (screensaverService.state.value.run { show || showDim }) {
             screensaverService.stop(false)
             screensaverService.pulse()
@@ -539,7 +558,8 @@ class MainActivityViewModel
 
         private suspend fun handleAppUpgrade() {
             val needUpgrade = appUpgradeHandler.needUpgrade()
-            if (needUpgrade) {
+            // Glassfin: no "updated" toast on a first install, only when a version replaces another.
+            if (needUpgrade && !appUpgradeHandler.isFirstInstall()) {
                 showToast(
                     context,
                     context.getString(
@@ -550,6 +570,9 @@ class MainActivityViewModel
                 appUpgradeHandler.run()
             }
             appUpgradeHandler.copySubfont(false)
+            appUpgradeHandler.applyGlassfinDolbyVisionDefaults()
+            appUpgradeHandler.applyGlassfinThemeMusicOff()
+            appUpgradeHandler.applyGlassfinOneClickPause()
         }
 
         /**

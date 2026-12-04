@@ -21,6 +21,7 @@ import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.ExperimentalPreference
 import com.github.damontecres.wholphin.preferences.HdrOverrideMode
 import com.github.damontecres.wholphin.preferences.ScreensaverPreference
+import com.github.damontecres.wholphin.preferences.ThemeSongVolume
 import com.github.damontecres.wholphin.preferences.update
 import com.github.damontecres.wholphin.preferences.updateAdvancedPreferences
 import com.github.damontecres.wholphin.preferences.updateExperimentalPreferences
@@ -69,6 +70,10 @@ class AppUpgradeHandler
     ) {
         val pkgInfo: PackageInfo get() = context.packageManager.getPackageInfo(context.packageName, 0)
         val currentVersion: Version get() = Version.fromString(pkgInfo.versionName!!)
+
+        /** True before the app has ever recorded a version: a fresh install, not an update. */
+        fun isFirstInstall(): Boolean =
+            PreferenceManager.getDefaultSharedPreferences(context).getString(VERSION_NAME_CURRENT_KEY, null) == null
 
         fun needUpgrade(): Boolean {
             val prefs = PreferenceManager.getDefaultSharedPreferences(context)
@@ -122,6 +127,54 @@ class AppUpgradeHandler
         }
 
         /**
+         * Glassfin: switches on Wholphin's Dolby Vision settings (prefer Dolby Vision over HDR10+,
+         * convert profile 7 to 8.1) once, for an install made before they became Glassfin's
+         * defaults. Not tied to the version, so it needs no version bump. They stay switchable in
+         * Settings > Experimental afterwards.
+         */
+        suspend fun applyGlassfinDolbyVisionDefaults() {
+            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+            if (prefs.getBoolean(GLASSFIN_DOLBY_VISION_DEFAULTS_KEY, false)) return
+            appPreferences.updateData {
+                it.updateExperimentalPreferences {
+                    enabled = true
+                    preferDolbyVisionOverHdr10Plus = true
+                    convertDolbyVisionProfile7 = true
+                }
+            }
+            prefs.edit(true) { putBoolean(GLASSFIN_DOLBY_VISION_DEFAULTS_KEY, true) }
+            Timber.i("Glassfin: Dolby Vision settings switched on")
+        }
+
+        /**
+         * Glassfin: switches title-page theme music off once, for an install made while it was
+         * still on by default. It stays switchable in Settings afterwards.
+         */
+        suspend fun applyGlassfinThemeMusicOff() {
+            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+            if (prefs.getBoolean(GLASSFIN_THEME_MUSIC_OFF_KEY, false)) return
+            appPreferences.updateData {
+                it.updateInterfacePreferences { playThemeSongs = ThemeSongVolume.DISABLED }
+            }
+            prefs.edit(true) { putBoolean(GLASSFIN_THEME_MUSIC_OFF_KEY, true) }
+            Timber.i("Glassfin: theme music switched off")
+        }
+
+        /**
+         * Glassfin: switches on Pause with One Click once, for an install made while it was off by
+         * default. It stays switchable in Settings afterwards.
+         */
+        suspend fun applyGlassfinOneClickPause() {
+            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+            if (prefs.getBoolean(GLASSFIN_ONE_CLICK_PAUSE_KEY, false)) return
+            appPreferences.updateData {
+                it.updatePlaybackPreferences { oneClickPause = true }
+            }
+            prefs.edit(true) { putBoolean(GLASSFIN_ONE_CLICK_PAUSE_KEY, true) }
+            Timber.i("Glassfin: Pause with One Click switched on")
+        }
+
+        /**
          * Copies the font file used by MPV subtitles to the app's files directory
          */
         fun copySubfont(overwrite: Boolean) {
@@ -150,6 +203,9 @@ class AppUpgradeHandler
             const val VERSION_CODE_PREVIOUS_KEY = "version.previous.code"
             const val VERSION_NAME_CURRENT_KEY = "version.current.name"
             const val VERSION_CODE_CURRENT_KEY = "version.current.code"
+            const val GLASSFIN_DOLBY_VISION_DEFAULTS_KEY = "glassfin.dolby_vision_defaults.1"
+            const val GLASSFIN_THEME_MUSIC_OFF_KEY = "glassfin.theme_music_off.1"
+            const val GLASSFIN_ONE_CLICK_PAUSE_KEY = "glassfin.one_click_pause.1"
         }
 
         /**

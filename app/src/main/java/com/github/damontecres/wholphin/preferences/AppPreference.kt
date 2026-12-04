@@ -129,14 +129,7 @@ sealed interface AppPreference<Pref, T> {
                 setter = { prefs, value ->
                     prefs.updatePlaybackPreferences { controllerTimeoutMs = value }
                 },
-                summarizer = { value ->
-                    value?.let {
-                        WholphinApplication.instance.getString(
-                            R.string.decimal_seconds,
-                            value / 1000.0,
-                        )
-                    }
-                },
+                summarizer = { value -> value?.let { secondsText(it) } },
             )
 
         val SeekBarSteps =
@@ -234,7 +227,8 @@ sealed interface AppPreference<Pref, T> {
         val PlayThemeMusic =
             AppChoicePreference<AppPreferences, ThemeSongVolume>(
                 title = R.string.play_theme_music,
-                defaultValue = ThemeSongVolume.MEDIUM,
+                // Glassfin: off, title pages are quiet as on tvOS
+                defaultValue = ThemeSongVolume.DISABLED,
                 getter = { it.interfacePreferences.playThemeSongs },
                 setter = { prefs, value ->
                     prefs.updateInterfacePreferences { playThemeSongs = value }
@@ -417,7 +411,7 @@ sealed interface AppPreference<Pref, T> {
         val DownMixStereo =
             AppSwitchPreference<AppPreferences>(
                 title = R.string.downmix_stereo,
-                defaultValue = false,
+                defaultValue = true,
                 getter = { it.playbackPreferences.overrides.downmixStereo },
                 setter = { prefs, value ->
                     if (value) prefs.updateExperimentalPreferences { preferAc3Surround = false }
@@ -427,6 +421,34 @@ sealed interface AppPreference<Pref, T> {
                 },
                 summaryOn = R.string.enabled,
                 summaryOff = R.string.disabled,
+            )
+        /** Glassfin: where surround sound is mixed to stereo, see InAppStereoMix. */
+        val StereoMixOnDevice =
+            AppSwitchPreference<AppPreferences>(
+                title = R.string.stereo_mix_on_device,
+                defaultValue = true,
+                getter = { !it.playbackPreferences.overrides.serverStereoMix },
+                setter = { prefs, value ->
+                    prefs.updatePlaybackOverrides {
+                        serverStereoMix = !value
+                    }
+                },
+                summaryOn = R.string.stereo_mix_on_device_on,
+                summaryOff = R.string.stereo_mix_on_device_off,
+            )
+        /** Glassfin: tvOS's "Enhance Dialogue", also in the player's Audio menu. */
+        val EnhanceDialogue =
+            AppSwitchPreference<AppPreferences>(
+                title = R.string.enhance_dialogue,
+                defaultValue = true,
+                getter = { !it.playbackPreferences.overrides.plainStereoMix },
+                setter = { prefs, value ->
+                    prefs.updatePlaybackOverrides {
+                        plainStereoMix = !value
+                    }
+                },
+                summaryOn = R.string.enhance_dialogue_on,
+                summaryOff = R.string.enhance_dialogue_off,
             )
         val AssSubtitleMode =
             AppChoicePreference<AppPreferences, AssPlaybackMode>(
@@ -582,7 +604,7 @@ sealed interface AppPreference<Pref, T> {
         val DisplayTogglesPref =
             AppMultiChoicePreference<AppPreferences, DisplayToggle>(
                 title = R.string.display_toggles_title,
-                summary = R.string.display_toggles_summary,
+                // Glassfin: the row opens a list, so it shows only its chevron, as on tvOS
                 defaultValue = DisplayToggle.entries.filterNot { it == DisplayToggle.UNRECOGNIZED },
                 allValues = DisplayToggle.entries.filterNot { it == DisplayToggle.UNRECOGNIZED },
                 displayValues = R.array.display_toggle_types,
@@ -722,7 +744,7 @@ sealed interface AppPreference<Pref, T> {
         val SkipSegments =
             AppDestinationPreference<AppPreferences>(
                 title = R.string.skip_behavior,
-                summary = R.string.skip_behavior_summary,
+                // Glassfin: the row opens a page, so it shows only its chevron, as on tvOS
                 destination = Destination.Settings(PreferenceScreenOption.SKIP_SEGMENTS),
             )
 
@@ -888,7 +910,8 @@ sealed interface AppPreference<Pref, T> {
         val OneClickPause =
             AppSwitchPreference<AppPreferences>(
                 title = R.string.one_click_pause,
-                defaultValue = false,
+                // Glassfin: on, as on Apple TV, where one click pauses and shows the scrubber
+                defaultValue = true,
                 getter = { it.playbackPreferences.oneClickPause },
                 setter = { prefs, value ->
                     prefs.updatePlaybackPreferences { oneClickPause = value }
@@ -906,7 +929,9 @@ sealed interface AppPreference<Pref, T> {
         val RefreshRateSwitching =
             AppSwitchPreference<AppPreferences>(
                 title = R.string.refresh_rate_switching,
-                defaultValue = false,
+                // Glassfin: on, as tvOS's Match Frame Rate, so 24p films don't judder on TVs that
+                // can switch (a TV with one mode is unaffected)
+                defaultValue = true,
                 getter = { it.playbackPreferences.refreshRateSwitching },
                 setter = { prefs, value ->
                     prefs.updatePlaybackPreferences {
@@ -1134,17 +1159,7 @@ sealed interface AppPreference<Pref, T> {
                         slideshowDuration = value
                     }
                 },
-                summarizer = { value ->
-                    if (value != null) {
-                        val seconds = value / 1000.0
-                        WholphinApplication.instance.resources.getString(
-                            R.string.decimal_seconds,
-                            seconds,
-                        )
-                    } else {
-                        null
-                    }
-                },
+                summarizer = { value -> value?.let { secondsText(it) } },
             )
 
         val SlideshowPlayVideos =
@@ -1188,6 +1203,8 @@ val basicPreferences =
                     AppPreference.SkipForward,
                     AppPreference.SkipBack,
                     AppPreference.SkipBackOnResume,
+                    // Glassfin: also in the player's Audio menu, as on tvOS
+                    AppPreference.EnhanceDialogue,
                 ),
         ),
         PreferenceGroup(
@@ -1237,6 +1254,8 @@ private val ExoPlayerSettings =
     listOf(
         AppPreference.FfmpegPreference,
         AppPreference.DownMixStereo,
+        AppPreference.StereoMixOnDevice,
+        AppPreference.EnhanceDialogue,
         AppPreference.Ac3Supported,
         AppPreference.AssSubtitleMode,
         AppPreference.DirectPlayPgs,
@@ -1549,4 +1568,18 @@ class AppSliderPreference<Pref>(
         summarizer?.invoke(value)
             ?: summary?.let { context.getString(it) }
             ?: value?.toString()
+}
+
+/**
+ * Glassfin: "5 seconds", or "5.5 seconds" for a part second, as tvOS writes durations (Wholphin
+ * showed "5.00 seconds").
+ */
+private fun secondsText(ms: Long): String {
+    val res = WholphinApplication.instance.resources
+    return if (ms % 1000 == 0L) {
+        val s = (ms / 1000).toInt()
+        res.getQuantityString(R.plurals.seconds, s, s)
+    } else {
+        res.getString(R.string.decimal_seconds, ms / 1000.0)
+    }
 }

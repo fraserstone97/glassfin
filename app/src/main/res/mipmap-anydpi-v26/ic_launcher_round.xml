@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Glassfin's launcher icon: the Jellyfin mark as glass on deep navy. The mark is the Jellyfin
+  project's, by the Jellyfin contributors, licensed CC BY-SA 4.0
+  (https://github.com/jellyfin/jellyfin-ux); drawn by branding/glassfin-icon/mark.py.
+-->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background"/>
-    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+    <background android:drawable="@mipmap/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_glassfin_mono" />
 </adaptive-icon>

@@ -4,7 +4,6 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -48,8 +47,7 @@ fun HomeSettingsAddRow(
                 )
             }
             item {
-                TitleText(stringResource(R.string.library))
-                HorizontalDivider()
+                SubTitleText(stringResource(R.string.library))
             }
             itemsIndexed(libraries) { index, library ->
                 HomeSettingsListItem(
@@ -60,8 +58,7 @@ fun HomeSettingsAddRow(
                 )
             }
             item {
-                TitleText(stringResource(R.string.more))
-                HorizontalDivider()
+                SubTitleText(stringResource(R.string.more))
             }
             itemsIndexed(
                 listOf(

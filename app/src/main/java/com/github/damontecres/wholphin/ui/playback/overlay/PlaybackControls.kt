@@ -2,7 +2,47 @@
 
 package com.github.damontecres.wholphin.ui.playback.overlay
 
-import android.view.Gravity
+import com.github.damontecres.wholphin.ui.playback.PlayerMenuPadding
+import com.github.damontecres.wholphin.ui.glass.GlassMenuRow
+import com.github.damontecres.wholphin.ui.glass.GlassMenuPanel
+import com.github.damontecres.wholphin.ui.glass.GlassMenuDialog
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.roundToInt
+import com.github.damontecres.wholphin.ui.glass.semibold
+import com.github.damontecres.wholphin.ui.glass.contentColor
+import com.github.damontecres.wholphin.ui.glass.bold
+import com.github.damontecres.wholphin.ui.glass.asp
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.GlassType
+import com.github.damontecres.wholphin.ui.glass.GlassIcons
+import com.github.damontecres.wholphin.ui.glass.GlassFocusState
+import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
+import com.github.damontecres.wholphin.ui.glass.GlassButton
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.annotation.DrawableRes
 import androidx.annotation.OptIn
 import androidx.annotation.StringRes
@@ -14,18 +54,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -46,34 +81,24 @@ import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Icon
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import androidx.tv.material3.surfaceColorAtElevation
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.preferences.AppThemeColors
 import com.github.damontecres.wholphin.ui.AppColors
 import com.github.damontecres.wholphin.ui.FontAwesome
 import com.github.damontecres.wholphin.ui.PreviewTvSpec
 import com.github.damontecres.wholphin.ui.components.Button
-import com.github.damontecres.wholphin.ui.components.SelectedLeadingContent
-import com.github.damontecres.wholphin.ui.components.TextButton
-import com.github.damontecres.wholphin.ui.formatDuration
 import com.github.damontecres.wholphin.ui.indexOfFirstOrNull
 import com.github.damontecres.wholphin.ui.playback.ControllerViewState
 import com.github.damontecres.wholphin.ui.playback.PlaybackDialogType
@@ -127,6 +152,11 @@ sealed interface PlaybackAction {
     data class ChangeBitrate(
         val maxBitrate: Long,
     ) : PlaybackAction
+
+    /** Glassfin: tvOS's "Enhance Dialogue" in the Audio menu. */
+    data class EnhanceDialogue(
+        val on: Boolean,
+    ) : PlaybackAction
 }
 
 /**
@@ -152,6 +182,12 @@ fun PlaybackControls(
     modifier: Modifier = Modifier,
     initialFocusRequester: FocusRequester = remember { FocusRequester() },
     seekBarInteractionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    endsAt: String? = null,
+    extraButtons: @Composable RowScope.() -> Unit = {},
+    barAlpha: () -> Float = { 1f },
+    buttonsAlpha: () -> Float = { 1f },
+    barModifier: Modifier = Modifier,
+    onDownFromButtons: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -167,9 +203,11 @@ fun PlaybackControls(
             initialFocusRequester.tryRequestFocus()
         }
     }
+    // Glassfin: tvOS 26's player. The scrub bar spans the safe area with the times under it; the
+    // transport circles and any text capsules (Chapters, Up Next, Skip Intro) sit below it.
     Column(
         modifier = modifier.bringIntoViewRequester(bringIntoViewRequester),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         SeekBar(
@@ -181,23 +219,33 @@ fun PlaybackControls(
             intervals = seekBarIntervals,
             seekBack = seekBack,
             seekForward = seekForward,
-            modifier =
-                Modifier
-                    .padding(vertical = 0.dp)
-                    .fillMaxWidth(.95f),
+            endsAt = endsAt,
+            modifier = barModifier.fillMaxWidth().graphicsLayer { alpha = barAlpha() },
         )
-        Box(
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(24.ap),
             modifier =
                 Modifier
-                    .padding(horizontal = 8.dp)
-                    .fillMaxWidth(),
+                    .padding(top = 18.ap)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val p = buttonsAlpha()
+                        alpha = p
+                        translationY = (1f - p) * 12.ap.toPx()
+                    }
+                    // Down from the bar comes back to the button last used (Play/Pause at first);
+                    // Down from the buttons opens the chapters or queue row, as a swipe down on tvOS.
+                    .onPreviewKeyEvent {
+                        if (onDownFromButtons != null && it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) {
+                            onDownFromButtons()
+                            true
+                        } else {
+                            false
+                        }
+                    }.focusRestorer(initialFocusRequester)
+                    .focusGroup(),
         ) {
-            LeftPlaybackButtons(
-                onControllerInteraction = onControllerInteraction,
-                onClickPlaybackDialogType = onClickPlaybackDialogType,
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
-
             PlaybackButtons(
                 player = player,
                 initialFocusRequester = initialFocusRequester,
@@ -209,28 +257,17 @@ fun PlaybackControls(
                 seekBack = seekBack,
                 seekForward = seekForward,
                 skipBackOnResume = skipBackOnResume,
-                modifier = Modifier.align(Alignment.Center),
             )
-
-            Row(
-                modifier = Modifier.align(Alignment.CenterEnd),
-            ) {
-                currentSegment?.let { segment ->
-                    TextButton(
-                        stringRes = segment.type.skipStringRes,
-                        onClick = {
-                            player.seekTo(segment.endTicks.ticks.inWholeMilliseconds)
-                        },
-                        modifier =
-                            Modifier
-                                .align(Alignment.CenterVertically)
-                                .padding(end = 32.dp),
-                    )
-                }
-                RightPlaybackButtons(
-                    onControllerInteraction = onControllerInteraction,
-                    onClickPlaybackDialogType = onClickPlaybackDialogType,
-                    modifier = Modifier,
+            extraButtons()
+            Spacer(Modifier.weight(1f))
+            currentSegment?.let { segment ->
+                GlassButton(
+                    text = stringResource(segment.type.skipStringRes),
+                    onClick = {
+                        player.seekTo(segment.endTicks.ticks.inWholeMilliseconds)
+                    },
+                    heightPx = 61,
+                    onFocus = { controllerViewState.pulseControls() },
                 )
             }
         }
@@ -249,6 +286,7 @@ fun SeekBar(
     seekForward: Duration,
     modifier: Modifier = Modifier,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    endsAt: String? = null,
 ) {
     var bufferedProgress by remember(player) { mutableFloatStateOf(player.bufferedPosition.toFloat() / player.duration) }
     var position by remember(player) { mutableLongStateOf(player.currentPosition) }
@@ -283,7 +321,8 @@ fun SeekBar(
         SeekTimecodes(
             positionMs = position,
             durationMs = player.duration,
-            modifier = Modifier.fillMaxWidth(),
+            endsAt = endsAt,
+            modifier = Modifier.fillMaxWidth().padding(top = 12.ap),
         )
     }
 }
@@ -293,39 +332,44 @@ fun SeekTimecodes(
     positionMs: Long,
     durationMs: Long,
     modifier: Modifier = Modifier,
+    endsAt: String? = null,
 ) {
-    val currentLayoutDirection = LocalLayoutDirection.current
+    // Glassfin: the elapsed time under the playhead (kept clear of the ends), the remaining time
+    // under the bar's right end, as tvOS's player.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Row(
-            modifier = modifier,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            val resources = LocalResources.current
-            val positionSec = positionMs / 1000
-            val remainingSec = (durationMs - positionMs) / 1000
-            val positionText =
-                remember(positionSec) { resources.formatDuration(positionSec.seconds) }
-            val remainingText =
-                remember(remainingSec) { "-${resources.formatDuration(remainingSec.seconds)}" }
-            CompositionLocalProvider(LocalLayoutDirection provides currentLayoutDirection) {
-                Text(
-                    text = positionText,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier =
-                        Modifier
-                            .padding(8.dp),
-                )
-            }
-            CompositionLocalProvider(LocalLayoutDirection provides currentLayoutDirection) {
-                Text(
-                    text = remainingText,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier =
-                        Modifier
-                            .padding(8.dp),
-                )
+        val resources = LocalResources.current
+        val positionSec = positionMs / 1000
+        val remainingSec = ((durationMs - positionMs) / 1000).coerceAtLeast(0)
+        val positionText = remember(positionSec) { clockTime(positionSec * 1000) }
+        val remainingText = remember(remainingSec) { "−" + clockTime(remainingSec * 1000) }
+        val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+        var elapsedW by remember { mutableIntStateOf(0) }
+        var remainingW by remember { mutableIntStateOf(0) }
+        val style = GlassType.Body.semibold
+        BoxWithConstraints(modifier) {
+            val full = constraints.maxWidth
+            val gap = with(LocalDensity.current) { 24.ap.roundToPx() }
+            val x =
+                (fraction * full - elapsedW / 2f)
+                    .coerceIn(0f, (full - remainingW - gap - elapsedW).coerceAtLeast(0).toFloat())
+            BasicText(
+                text = positionText,
+                style = style,
+                color = { Color.White.copy(alpha = 0.85f) },
+                modifier =
+                    Modifier
+                        .onSizeChanged { elapsedW = it.width }
+                        .offset { IntOffset(x.roundToInt(), 0) },
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.ap),
+                modifier = Modifier.align(Alignment.TopEnd).onSizeChanged { remainingW = it.width },
+            ) {
+                endsAt?.let {
+                    BasicText(text = it, style = GlassType.Body, color = { Color.White.copy(alpha = 0.55f) })
+                }
+                BasicText(text = remainingText, style = style, color = { Color.White.copy(alpha = 0.85f) })
             }
         }
     }
@@ -341,21 +385,22 @@ fun LeftPlaybackButtons(
 ) {
     Row(
         modifier = modifier.focusGroup(),
-        horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
+        horizontalArrangement = Arrangement.spacedBy(24.ap),
     ) {
-        PlaybackButton(
-            iconRes = R.drawable.vector_settings,
+        GlassCircleButton(
+            icon = GlassIcons.Gear,
+            description = stringResource(R.string.settings),
             onClick = {
                 onControllerInteraction.invoke()
                 onClickPlaybackDialogType.invoke(PlaybackDialogType.SETTINGS)
             },
-            enabled = true,
-            onControllerInteraction = onControllerInteraction,
-            modifier = Modifier,
+            onFocus = onControllerInteraction,
+            sizePx = PLAYER_CIRCLE,
         )
     }
 }
 
+/** Glassfin: tvOS's subtitle and audio circles, above the bar's right end. */
 @Composable
 fun RightPlaybackButtons(
     onControllerInteraction: () -> Unit,
@@ -364,32 +409,33 @@ fun RightPlaybackButtons(
 ) {
     Row(
         modifier = modifier.focusGroup(),
-        horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
+        horizontalArrangement = Arrangement.spacedBy(24.ap),
     ) {
-        // Captions
-        PlaybackButton(
-            enabled = true,
-            iconRes = R.drawable.captions_svgrepo_com,
+        GlassCircleButton(
+            icon = GlassIcons.Subtitles,
+            description = "Subtitles",
             onClick = {
                 onControllerInteraction.invoke()
                 onClickPlaybackDialogType.invoke(PlaybackDialogType.CAPTIONS)
             },
-            onControllerInteraction = onControllerInteraction,
-            modifier = Modifier,
+            onFocus = onControllerInteraction,
+            sizePx = PLAYER_CIRCLE,
         )
-        // Audio
-        PlaybackFaButton(
-            enabled = true,
-            iconRes = R.string.fa_volume_high,
+        GlassCircleButton(
+            icon = GlassIcons.Speaker,
+            description = "Audio",
             onClick = {
                 onControllerInteraction.invoke()
                 onClickPlaybackDialogType.invoke(PlaybackDialogType.AUDIO)
             },
-            onControllerInteraction = onControllerInteraction,
-            modifier = Modifier,
+            onFocus = onControllerInteraction,
+            sizePx = PLAYER_CIRCLE,
         )
     }
 }
+
+/** tvOS's player circles are 70 px. */
+const val PLAYER_CIRCLE = 70
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -406,31 +452,38 @@ fun PlaybackButtons(
     seekForward: Duration,
     modifier: Modifier = Modifier,
 ) {
+    // Glassfin: glass circles; Previous and Next only when there is somewhere to go.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
             modifier = modifier.focusGroup(),
-            horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
+            horizontalArrangement = Arrangement.spacedBy(24.ap),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            PlaybackButton(
-                iconRes = R.drawable.baseline_skip_previous_24,
-                onClick = {
-                    onControllerInteraction.invoke()
-                    onPlaybackActionClick.invoke(PlaybackAction.Previous)
-                },
-                enabled = previousEnabled,
-                onControllerInteraction = onControllerInteraction,
-            )
-            PlaybackButton(
-                iconRes = R.drawable.baseline_fast_rewind_24,
+            if (previousEnabled) {
+                GlassCircleButton(
+                    icon = GlassIcons.SkipPrevious,
+                    description = "Previous",
+                    onClick = {
+                        onControllerInteraction.invoke()
+                        onPlaybackActionClick.invoke(PlaybackAction.Previous)
+                    },
+                    onFocus = onControllerInteraction,
+                    sizePx = PLAYER_CIRCLE,
+                )
+            }
+            JumpButton(
+                seconds = seekBack.inWholeSeconds,
+                forward = false,
                 onClick = {
                     onControllerInteraction.invoke()
                     player.seekBack(seekBack)
                 },
-                onControllerInteraction = onControllerInteraction,
+                onFocus = onControllerInteraction,
             )
-            PlaybackButton(
-                modifier = Modifier.focusRequester(initialFocusRequester),
-                iconRes = if (showPlay) R.drawable.baseline_play_arrow_24 else R.drawable.baseline_pause_24,
+            GlassCircleButton(
+                icon = if (showPlay) GlassIcons.Play else GlassIcons.Pause,
+                description = if (showPlay) "Play" else "Pause",
+                focusRequester = initialFocusRequester,
                 onClick = {
                     onControllerInteraction.invoke()
                     if (showPlay) {
@@ -442,27 +495,97 @@ fun PlaybackButtons(
                         player.pause()
                     }
                 },
-                onControllerInteraction = onControllerInteraction,
+                onFocus = onControllerInteraction,
+                sizePx = PLAYER_CIRCLE,
             )
-            PlaybackButton(
-                iconRes = R.drawable.baseline_fast_forward_24,
+            JumpButton(
+                seconds = seekForward.inWholeSeconds,
+                forward = true,
                 onClick = {
                     onControllerInteraction.invoke()
                     player.seekForward(seekForward)
                 },
-                onControllerInteraction = onControllerInteraction,
+                onFocus = onControllerInteraction,
             )
-            PlaybackButton(
-                iconRes = R.drawable.baseline_skip_next_24,
-                onClick = {
-                    onControllerInteraction.invoke()
-                    onPlaybackActionClick.invoke(PlaybackAction.Next)
-                },
-                enabled = nextEnabled,
-                onControllerInteraction = onControllerInteraction,
+            if (nextEnabled) {
+                GlassCircleButton(
+                    icon = GlassIcons.SkipNext,
+                    description = "Next",
+                    onClick = {
+                        onControllerInteraction.invoke()
+                        onPlaybackActionClick.invoke(PlaybackAction.Next)
+                    },
+                    onFocus = onControllerInteraction,
+                    sizePx = PLAYER_CIRCLE,
+                )
+            }
+        }
+    }
+}
+
+/** A jump circle: tvOS's open arrow loop with the seconds inside it, drawn to fit the circle. */
+@Composable
+private fun JumpButton(
+    seconds: Long,
+    forward: Boolean,
+    onClick: () -> Unit,
+    onFocus: () -> Unit,
+) {
+    val state = remember { GlassFocusState() }
+    val measurer = rememberTextMeasurer()
+    val style = GlassType.Caption2.bold.copy(fontSize = 15.asp, letterSpacing = 0.sp)
+    val label = seconds.toString()
+    Box(contentAlignment = Alignment.Center) {
+        GlassCircleButton(
+            icon = null,
+            description = if (forward) "Forward $seconds seconds" else "Back $seconds seconds",
+            onClick = onClick,
+            onFocus = onFocus,
+            sizePx = PLAYER_CIRCLE,
+            state = state,
+        )
+        Canvas(Modifier.size(PLAYER_CIRCLE.ap)) {
+            val u = density / 2f
+            val c = state.contentColor()
+            val r = 16f * u
+            val cx = size.width / 2
+            val cy = size.height / 2 + 1f * u
+            scale(if (forward) -1f else 1f, 1f, pivot = Offset(cx, cy)) {
+                drawArc(
+                    color = c,
+                    startAngle = -90f,
+                    sweepAngle = 290f,
+                    useCenter = false,
+                    topLeft = Offset(cx - r, cy - r),
+                    size = Size(2 * r, 2 * r),
+                    style = Stroke(width = 3f * u, cap = StrokeCap.Round),
+                )
+                val head =
+                    Path().apply {
+                        moveTo(cx - 6.5f * u, cy - r)
+                        lineTo(cx + 1.5f * u, cy - r - 5.5f * u)
+                        lineTo(cx + 1.5f * u, cy - r + 5.5f * u)
+                        close()
+                    }
+                drawPath(head, c)
+            }
+            val text = measurer.measure(label, style)
+            drawText(
+                text,
+                color = c,
+                topLeft = Offset(cx - text.size.width / 2f, cy - text.size.height / 2f + 0.5f * u),
             )
         }
     }
+}
+
+/** tvOS's player times: 0:19, 12:04, 1:02:33. */
+fun clockTime(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val sec = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
 }
 
 @Composable
@@ -474,35 +597,17 @@ fun PlaybackButton(
     enabled: Boolean = true,
     interactionSource: MutableInteractionSource? = null,
 ) {
-    val selectedColor = MaterialTheme.colorScheme.border
-    Button(
-        enabled = enabled,
+    // Glassfin: a glass circle (the music player's buttons use this too).
+    if (!enabled) return
+    GlassCircleButton(
+        icon = null,
+        painter = painterResource(iconRes),
+        description = "",
         onClick = onClick,
-//        shape = ButtonDefaults.shape(CircleShape),
-        colors =
-            ClickableSurfaceDefaults.colors(
-                containerColor = AppColors.TransparentBlack25,
-                focusedContainerColor = selectedColor,
-            ),
-        contentPadding = PaddingValues(4.dp),
-        interactionSource = interactionSource,
-        modifier =
-            modifier
-                .size(36.dp, 36.dp)
-                .onFocusChanged { onControllerInteraction.invoke() },
-    ) {
-        Icon(
-            modifier = Modifier.fillMaxSize(),
-            painter = painterResource(iconRes),
-            contentDescription = "",
-            tint =
-                if (LocalTheme.current == AppThemeColors.OLED_BLACK) {
-                    LocalContentColor.current
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-        )
-    }
+        onFocus = onControllerInteraction,
+        sizePx = PLAYER_CIRCLE,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -554,9 +659,11 @@ fun PlaybackFaButton(
 }
 
 /**
- * Show a dialog aligned to the bottom of the screen instead of centered.
+ * Glassfin: a tvOS 26 glass menu over the playing video, just above the player's circle buttons.
+ * Rows show a checkmark for [currentChoice] (when given) and a chevron where [chevron] says the
+ * row opens another menu.
  *
- * @param gravity The [Gravity] to align the dialog to left or right
+ * @param gravity kept for callers; the menu always opens at the right, above the circles
  */
 @Composable
 fun <T> BottomDialog(
@@ -565,82 +672,36 @@ fun <T> BottomDialog(
     onSelectChoice: (Int, BottomDialogItem<T>) -> Unit,
     gravity: Int,
     currentChoice: BottomDialogItem<T>? = null,
+    title: String? = null,
+    chevron: (BottomDialogItem<T>) -> Boolean = { false },
 ) {
     val initialIndex =
         remember(choices, currentChoice) { choices.indexOfFirstOrNull { it == currentChoice } } ?: 0
-    val listState =
-        rememberLazyListState(
-            initialFirstVisibleItemIndex = initialIndex,
-        )
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
     val focusRequesters = remember(choices.size) { List(choices.size) { FocusRequester() } }
-    val bringIntoViewRequesters =
-        remember(choices.size) { List(choices.size) { BringIntoViewRequester() } }
-    if (currentChoice != null) {
-        LaunchedEffect(Unit) {
-            bringIntoViewRequesters.getOrNull(initialIndex)?.bringIntoView()
-            focusRequesters.getOrNull(initialIndex)?.tryRequestFocus()
-        }
+    LaunchedEffect(Unit) {
+        focusRequesters.getOrNull(initialIndex)?.tryRequestFocus()
     }
-    // TODO enforcing a width ends up ignore the gravity
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = true),
-    ) {
-        val dialogWindowProvider = LocalView.current.parent as? DialogWindowProvider
-        dialogWindowProvider?.window?.let { window ->
-            window.setGravity(Gravity.BOTTOM or gravity) // Move down, by default dialogs are in the centre
-            window.setDimAmount(0f) // Remove dimmed background of ongoing playback
-        }
-
-        Box(
-            modifier =
-                Modifier
-                    .wrapContentSize()
-                    .padding(8.dp)
-                    .background(
-                        MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp),
-                        shape = RoundedCornerShape(8.dp),
-                    ),
+    GlassMenuDialog(onDismissRequest = onDismissRequest, padding = PlayerMenuPadding) {
+        GlassMenuPanel(
+            title = title,
+            widthPx = 560,
+            origin = TransformOrigin(1f, 1f),
+            listState = listState,
         ) {
-            LazyColumn(
-                state = listState,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-//                        .widthIn(max = 240.dp)
-                        .wrapContentWidth(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                itemsIndexed(choices) { index, choice ->
-                    val interactionSource = remember { MutableInteractionSource() }
-                    ListItem(
-                        selected = choice == currentChoice,
-                        enabled = choice.enabled,
+            itemsIndexed(choices) { index, choice ->
+                // Apple hides what can't be used rather than greying it out.
+                if (choice.enabled) {
+                    GlassMenuRow(
+                        title = choice.headline,
+                        subtitle = choice.supporting,
+                        checked = if (currentChoice != null) choice == currentChoice else null,
+                        chevron = chevron(choice),
                         onClick = {
                             onDismissRequest()
                             onSelectChoice(index, choice)
                         },
-                        leadingContent = {
-                            SelectedLeadingContent(choice == currentChoice)
-                        },
-                        headlineContent = {
-                            Text(
-                                text = choice.headline,
-                            )
-                        },
-                        supportingContent = {
-                            choice.supporting?.let {
-                                Text(
-                                    text = it,
-                                )
-                            }
-                        },
-                        interactionSource = interactionSource,
-                        modifier =
-                            Modifier
-                                .bringIntoViewRequester(bringIntoViewRequesters[index])
-                                .focusRequester(focusRequesters[index]),
+                        focusRequester = focusRequesters[index],
                     )
                 }
             }

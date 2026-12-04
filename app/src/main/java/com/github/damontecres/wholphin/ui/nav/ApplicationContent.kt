@@ -12,8 +12,6 @@ import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDe
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
-import androidx.tv.material3.DrawerValue
-import androidx.tv.material3.rememberDrawerState
 import com.github.damontecres.wholphin.data.model.JellyfinServer
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.preferences.UserPreferences
@@ -54,17 +52,12 @@ fun ApplicationContent(
     enableTopScrim: Boolean = true,
     viewModel: ApplicationContentViewModel = hiltViewModel(),
 ) {
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
     Box(
         modifier = modifier,
     ) {
-        val backdropStyle = preferences.appPreferences.interfacePreferences.backdropStyle
-        Backdrop(
-            drawerIsOpen = drawerState.isOpen,
-            backdropStyle = backdropStyle,
-            enableTopScrim = enableTopScrim,
-            viewModel = viewModel,
-        )
+        // Glassfin: no shared Wholphin backdrop. Every Glassfin page draws its own art, and the
+        // backdrop (empty since BackdropService stopped fetching) still cost the TV's GPU an
+        // offscreen layer and three blend passes under every page, every frame.
         val navDrawerListState = rememberLazyListState()
         NavDisplay(
             backStack = navigationManager.backStack,
@@ -74,6 +67,9 @@ fun ApplicationContent(
                     rememberSaveableStateHolderNavEntryDecorator(),
                     rememberViewModelStoreNavEntryDecorator(),
                 ),
+            // Glassfin: the Apple TV app's 300 ms one-sided crossfade.
+            transitionSpec = { com.github.damontecres.wholphin.ui.glass.GlassTransitions.push },
+            popTransitionSpec = { com.github.damontecres.wholphin.ui.glass.GlassTransitions.pop },
             entryProvider = { key ->
                 key as Destination
                 val contentKey = "${key}_${server?.id}_${user?.id}"
@@ -86,13 +82,12 @@ fun ApplicationContent(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else if (user != null && server != null) {
-                        NavDrawer(
+                        // Glassfin: the tvOS 26 sidebar in place of Wholphin's nav drawer.
+                        com.github.damontecres.wholphin.ui.glass.nav.GlassNavShell(
                             destination = key,
                             preferences = preferences,
                             user = user,
                             server = server,
-                            drawerState = drawerState,
-                            navDrawerListState = navDrawerListState,
                             onClearBackdrop = viewModel::clearBackdrop,
                             modifier = Modifier.fillMaxSize(),
                         )

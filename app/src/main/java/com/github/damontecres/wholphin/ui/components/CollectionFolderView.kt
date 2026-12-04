@@ -1,10 +1,14 @@
 package com.github.damontecres.wholphin.ui.components
 
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,6 +23,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
@@ -895,6 +901,9 @@ interface CollectionFolderViewActions {
     fun onClickRandom()
 }
 
+/** Height the floating grid controls take above the grid (buttons and their spacing). */
+private val GLASS_HEADER_H = 48.dp
+
 @Composable
 fun CollectionFolderViewContent(
     preferences: UserPreferences,
@@ -1034,8 +1043,19 @@ fun CollectionFolderViewContent(
                         ?: item?.name
                         ?: item?.data?.collectionType?.name
                         ?: stringResource(R.string.collection)
-                Column(modifier = Modifier.fillMaxSize()) {
+                // Glassfin: the grid fills the page and scrolls under its controls, which float at
+                // the top (under the tab bar if there is one) and fade once the grid is scrolled.
+                val glassBaseInset =
+                    com.github.damontecres.wholphin.ui.glass.LocalGlassTopInset.current
+                        .takeIf { it > 0.dp }
+                        ?: 25.dp
+                Box(modifier = Modifier.fillMaxSize()) {
                     var showHeader by rememberSaveable { mutableStateOf(true) }
+                    // The controls' height (with the title when there is one), so the grid's first
+                    // row starts under them. Kept at its largest: the header folds away once the
+                    // grid scrolls, and the grid must not jump when it does.
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    var glassHeaderH by remember { mutableStateOf(GLASS_HEADER_H) }
                     val gridFocusRequester = remember { FocusRequester() }
                     val pager = remember(state.items) { state.items.successValue }
 
@@ -1070,7 +1090,21 @@ fun CollectionFolderViewContent(
                             clickedRandom = true
                             viewActions.onClickRandom()
                         },
-                        modifier = Modifier.focusRequester(headerRowFocusRequester),
+                        modifier =
+                            Modifier
+                                .zIndex(1f)
+                                .padding(top = glassBaseInset)
+                                .onSizeChanged {
+                                    val h = with(density) { it.height.toDp() }
+                                    if (h > glassHeaderH) glassHeaderH = h
+                                }.focusRequester(headerRowFocusRequester)
+                                // The grid scrolls under the controls, so its bounds start above them
+                                // and focus search won't count it as below: hand Down over directly.
+                                .onKeyEvent {
+                                    it.type == KeyEventType.KeyDown &&
+                                        it.key == Key.DirectionDown &&
+                                        runCatching { gridFocusRequester.requestFocus() }.getOrDefault(false)
+                                },
                         onShowFilterDropdown = { filterDropdownShowing = it },
                         filterButtonFocusRequester = filterButtonFocusRequester,
                         randomButtonFocusRequester = randomButtonFocusRequester,
@@ -1091,7 +1125,9 @@ fun CollectionFolderViewContent(
                         }
 
                         is DataLoadingState.Success<List<BaseItem?>> -> {
+                            val tabBarFocused = com.github.damontecres.wholphin.ui.glass.LocalGlassTabBarFocused.current
                             LaunchedEffect(Unit) {
+                                if (tabBarFocused()) return@LaunchedEffect
                                 val focusRequester =
                                     when {
                                         contextMenu.isShowing -> null
@@ -1115,6 +1151,9 @@ fun CollectionFolderViewContent(
                                         get() = pager.data.size
                                 }
 
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                com.github.damontecres.wholphin.ui.glass.LocalGlassTopInset provides glassBaseInset + glassHeaderH,
+                            ) {
                             Box(Modifier.fillMaxSize()) {
                                 if (state.viewOptions.type == ViewOptionsType.GRID) {
                                     scope.CollectionFolderGrid(
@@ -1174,6 +1213,7 @@ fun CollectionFolderViewContent(
                                             .padding(4.dp),
                                     )
                                 }
+                            }
                             }
                         }
                     }

@@ -1,31 +1,27 @@
 package com.github.damontecres.wholphin.ui.playback
 
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.GlassMenuSeparator
+import com.github.damontecres.wholphin.ui.glass.GlassMenuRow
+import com.github.damontecres.wholphin.ui.glass.GlassMenuPanel
+import com.github.damontecres.wholphin.ui.glass.GlassMenuDialog
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.foundation.layout.PaddingValues
 import android.view.Gravity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -36,22 +32,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.tv.material3.ListItem
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
-import androidx.tv.material3.surfaceColorAtElevation
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.TrackIndex
 import com.github.damontecres.wholphin.preferences.AppPreference
 import com.github.damontecres.wholphin.ui.AppColors
-import com.github.damontecres.wholphin.ui.components.SelectedLeadingContent
 import com.github.damontecres.wholphin.ui.formatMaxBitrate
 import com.github.damontecres.wholphin.ui.indexOfFirstOrNull
 import com.github.damontecres.wholphin.ui.playback.overlay.BottomDialog
 import com.github.damontecres.wholphin.ui.playback.overlay.BottomDialogItem
 import com.github.damontecres.wholphin.ui.playback.overlay.PlaybackAction
 import com.github.damontecres.wholphin.ui.tryRequestFocus
-import kotlinx.coroutines.launch
 import kotlin.time.Duration
 
 enum class PlaybackDialogType {
@@ -77,6 +67,8 @@ data class PlaybackSettings(
     val hasSubtitleDownloadPermission: Boolean,
     val playbackSpeedEnabled: Boolean,
     val maxBitrate: Long,
+    /** Glassfin: whether "Enhance Dialogue" is on, or null when it doesn't apply to this sound. */
+    val enhanceDialogue: Boolean? = null,
 )
 
 /**
@@ -142,7 +134,7 @@ fun PlaybackDialog(
                         BottomDialogItem(
                             data = PlaybackDialogType.PLAYBACK_SPEED,
                             headline = stringResource(R.string.playback_speed),
-                            supporting = settings.playbackSpeed.toString(),
+                            supporting = speedLabel(settings.playbackSpeed.toString()),
                             enabled = settings.playbackSpeedEnabled,
                         ),
                     )
@@ -184,6 +176,7 @@ fun PlaybackDialog(
             BottomDialog(
                 choices = options,
                 currentChoice = null,
+                chevron = { it.data != PlaybackDialogType.DEBUG },
                 onDismissRequest = onDismissRequest,
                 onSelectChoice = { _, choice ->
                     if (choice.data == PlaybackDialogType.DEBUG) {
@@ -208,6 +201,8 @@ fun PlaybackDialog(
                     onPlaybackActionClick.invoke(PlaybackAction.ToggleAudio(choice.index))
                 },
                 gravity = rightGravity,
+                enhanceDialogue = settings.enhanceDialogue,
+                onEnhanceDialogue = { onPlaybackActionClick.invoke(PlaybackAction.EnhanceDialogue(it)) },
             )
         }
 
@@ -216,11 +211,12 @@ fun PlaybackDialog(
                 playbackSpeedOptions.map {
                     BottomDialogItem(
                         data = it.toFloat(),
-                        headline = it,
+                        headline = speedLabel(it),
                         supporting = null,
                     )
                 }
             BottomDialog(
+                title = stringResource(R.string.playback_speed),
                 choices = choices,
                 currentChoice = choices.firstOrNull { it.data == settings.playbackSpeed },
                 onDismissRequest = {
@@ -244,6 +240,7 @@ fun PlaybackDialog(
                     )
                 }
             BottomDialog(
+                title = stringResource(R.string.video_scale),
                 choices = choices,
                 currentChoice = choices.firstOrNull { it.data == settings.contentScale },
                 onDismissRequest = {
@@ -293,6 +290,7 @@ fun PlaybackDialog(
                     )
                 }
             BottomDialog(
+                title = stringResource(R.string.max_bitrate),
                 choices = choices,
                 currentChoice = choices.firstOrNull { it.data == settings.maxBitrate },
                 onDismissRequest = {
@@ -308,6 +306,11 @@ fun PlaybackDialog(
     }
 }
 
+/** Glassfin: the player's menus open just above the circle buttons at the right. */
+val PlayerMenuPadding = PaddingValues(end = 80.ap, bottom = 328.ap)
+private val PlayerMenuOrigin = TransformOrigin(1f, 1f)
+private const val PLAYER_MENU_W = 560
+
 @Composable
 fun SubtitleChoiceBottomDialog(
     choices: List<SimpleMediaStream>,
@@ -318,159 +321,68 @@ fun SubtitleChoiceBottomDialog(
     hasDownloadPermission: Boolean,
     currentChoice: Int? = null,
 ) {
-    val numberBefore = 2
+    // Glassfin: tvOS 26's Subtitles menu: Off, Forced Only, a hairline, the tracks, then search.
     val initialChoice =
         remember(choices) {
             choices.indexOfFirstOrNull { it.index == currentChoice }
         }
-    val scope = rememberCoroutineScope()
     val listState =
         rememberLazyListState(
-            initialFirstVisibleItemIndex = initialChoice?.plus(numberBefore) ?: 0,
+            initialFirstVisibleItemIndex = initialChoice?.plus(3) ?: 0,
         )
-    val firstFocusRequester = remember { FocusRequester() }
-    val lastFocusRequester = remember { FocusRequester() }
+    val offFocusRequester = remember { FocusRequester() }
+    val forcedFocusRequester = remember { FocusRequester() }
     val choiceFocusRequesters = remember(choices.size) { List(choices.size) { FocusRequester() } }
     LaunchedEffect(Unit) {
         val focusRequester =
-            initialChoice?.let { choiceFocusRequesters.getOrNull(it) } ?: firstFocusRequester
+            when {
+                currentChoice == TrackIndex.ONLY_FORCED -> forcedFocusRequester
+                initialChoice != null -> choiceFocusRequesters.getOrNull(initialChoice) ?: offFocusRequester
+                else -> offFocusRequester
+            }
         focusRequester.tryRequestFocus()
     }
-    // TODO enforcing a width ends up ignore the gravity
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = true),
-    ) {
-        val dialogWindowProvider = LocalView.current.parent as? DialogWindowProvider
-        dialogWindowProvider?.window?.let { window ->
-            window.setGravity(Gravity.BOTTOM or gravity) // Move down, by default dialogs are in the centre
-            window.setDimAmount(0f) // Remove dimmed background of ongoing playback
-        }
-
-        Box(
-            modifier =
-                Modifier
-                    .wrapContentSize()
-                    .padding(8.dp)
-                    .background(
-                        MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
-                        shape = RoundedCornerShape(8.dp),
-                    ),
+    GlassMenuDialog(onDismissRequest = onDismissRequest, padding = PlayerMenuPadding) {
+        GlassMenuPanel(
+            title = "Subtitles",
+            widthPx = PLAYER_MENU_W,
+            origin = PlayerMenuOrigin,
+            listState = listState,
         ) {
-            LazyColumn(
-                state = listState,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-//                        .widthIn(max = 240.dp)
-                        .wrapContentWidth(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            item {
+                GlassMenuRow(
+                    title = "Off",
+                    checked = currentChoice == TrackIndex.DISABLED,
+                    onClick = { onSelectChoice(TrackIndex.DISABLED) },
+                    focusRequester = offFocusRequester,
+                )
+            }
+            item {
+                GlassMenuRow(
+                    title = stringResource(R.string.only_forced_subtitles),
+                    checked = currentChoice == TrackIndex.ONLY_FORCED,
+                    onClick = { onSelectChoice(TrackIndex.ONLY_FORCED) },
+                    focusRequester = forcedFocusRequester,
+                )
+            }
+            if (choices.isNotEmpty()) item { GlassMenuSeparator() }
+            itemsIndexed(choices) { index, choice ->
+                GlassMenuRow(
+                    title = choice.streamTitle ?: choice.displayTitle,
+                    subtitle = if (choice.streamTitle != null) choice.displayTitle else null,
+                    checked = choice.index == currentChoice,
+                    onClick = { onSelectChoice(choice.index) },
+                    focusRequester = choiceFocusRequesters[index],
+                )
+            }
+            // Apple hides what can't be used rather than greying it out.
+            if (hasDownloadPermission) {
+                item { GlassMenuSeparator() }
                 item {
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val focused by interactionSource.collectIsFocusedAsState()
-                    ListItem(
-                        selected = currentChoice == TrackIndex.DISABLED,
-                        interactionSource = interactionSource,
-                        onClick = {
-                            onSelectChoice(TrackIndex.DISABLED)
-                        },
-                        leadingContent = {
-                            SelectedLeadingContent(currentChoice == TrackIndex.DISABLED)
-                        },
-                        headlineContent = {
-                            Text(
-                                text = stringResource(R.string.none),
-                            )
-                        },
-                        supportingContent = {},
-                        modifier =
-                            Modifier
-                                .focusRequester(firstFocusRequester)
-                                .onKeyEvent {
-                                    if (focused && isUp(it) && it.type == KeyEventType.KeyDown) {
-                                        scope.launch {
-                                            listState.animateScrollToItem(Int.MAX_VALUE)
-                                            lastFocusRequester.tryRequestFocus()
-                                        }
-                                        return@onKeyEvent true
-                                    }
-                                    false
-                                },
-                    )
-                }
-                item {
-                    ListItem(
-                        selected = currentChoice == TrackIndex.ONLY_FORCED,
-                        onClick = {
-                            onSelectChoice(TrackIndex.ONLY_FORCED)
-                        },
-                        leadingContent = {
-                            SelectedLeadingContent(currentChoice == TrackIndex.ONLY_FORCED)
-                        },
-                        headlineContent = {
-                            Text(
-                                text = stringResource(R.string.only_forced_subtitles),
-                            )
-                        },
-                        supportingContent = {},
-                    )
-                    if (choices.isNotEmpty()) {
-                        HorizontalDivider()
-                    }
-                }
-                itemsIndexed(choices) { index, choice ->
-                    val interactionSource = remember { MutableInteractionSource() }
-                    ListItem(
-                        selected = choice.index == currentChoice,
-                        onClick = {
-                            onSelectChoice(choice.index)
-                        },
-                        leadingContent = {
-                            SelectedLeadingContent(choice.index == currentChoice)
-                        },
-                        headlineContent = {
-                            Text(
-                                text = choice.streamTitle ?: choice.displayTitle,
-                            )
-                        },
-                        supportingContent = {
-                            if (choice.streamTitle != null) Text(choice.displayTitle)
-                        },
-                        interactionSource = interactionSource,
-                        modifier = Modifier.focusRequester(choiceFocusRequesters[index]),
-                    )
-                }
-                item {
-                    HorizontalDivider()
-                    val interactionSource = remember { MutableInteractionSource() }
-                    val focused by interactionSource.collectIsFocusedAsState()
-                    ListItem(
-                        selected = false,
-                        enabled = hasDownloadPermission,
+                    GlassMenuRow(
+                        title = stringResource(R.string.search_and_download),
+                        checked = false,
                         onClick = onSelectSearch,
-                        leadingContent = {},
-                        headlineContent = {
-                            Text(
-                                text = stringResource(R.string.search_and_download),
-                            )
-                        },
-                        supportingContent = {},
-                        interactionSource = interactionSource,
-                        modifier =
-                            Modifier
-                                .focusRequester(lastFocusRequester)
-                                .onKeyEvent {
-                                    if (focused && isDown(it) && it.type == KeyEventType.KeyDown) {
-                                        scope.launch {
-                                            listState.animateScrollToItem(0)
-                                            firstFocusRequester.tryRequestFocus()
-                                        }
-                                        return@onKeyEvent true
-                                    }
-                                    false
-                                },
                     )
                 }
             }
@@ -485,69 +397,53 @@ fun StreamChoiceBottomDialog(
     onSelectChoice: (Int, SimpleMediaStream) -> Unit,
     gravity: Int,
     currentChoice: Int? = null,
+    enhanceDialogue: Boolean? = null,
+    onEnhanceDialogue: (Boolean) -> Unit = {},
 ) {
+    // Glassfin: tvOS 26's Audio menu: the tracks, then (for surround sound) Enhance Dialogue,
+    // which ticks on and off in place.
     val focusRequesters = remember(choices.size) { List(choices.size) { FocusRequester() } }
-    if (currentChoice != null) {
-        LaunchedEffect(Unit) {
-            choices.indexOfFirstOrNull { it.index == currentChoice }?.let {
-                focusRequesters.getOrNull(it)?.tryRequestFocus()
-            }
-        }
+    val initialChoice = remember(choices) { choices.indexOfFirstOrNull { it.index == currentChoice } }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialChoice ?: 0)
+    LaunchedEffect(Unit) {
+        (initialChoice?.let { focusRequesters.getOrNull(it) } ?: focusRequesters.firstOrNull())?.tryRequestFocus()
     }
-    // TODO enforcing a width ends up ignore the gravity
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = true),
-    ) {
-        val dialogWindowProvider = LocalView.current.parent as? DialogWindowProvider
-        dialogWindowProvider?.window?.let { window ->
-            window.setGravity(Gravity.BOTTOM or gravity) // Move down, by default dialogs are in the centre
-            window.setDimAmount(0f) // Remove dimmed background of ongoing playback
-        }
-
-        Box(
-            modifier =
-                Modifier
-                    .wrapContentSize()
-                    .padding(8.dp)
-                    .background(
-                        MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
-                        shape = RoundedCornerShape(8.dp),
-                    ),
+    GlassMenuDialog(onDismissRequest = onDismissRequest, padding = PlayerMenuPadding) {
+        GlassMenuPanel(
+            title = "Audio",
+            widthPx = PLAYER_MENU_W,
+            origin = PlayerMenuOrigin,
+            listState = listState,
         ) {
-            LazyColumn(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-//                        .widthIn(max = 240.dp)
-                        .wrapContentWidth(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                itemsIndexed(choices) { index, choice ->
-                    val interactionSource = remember { MutableInteractionSource() }
-                    ListItem(
-                        selected = choice.index == currentChoice,
-                        onClick = {
-                            onDismissRequest()
-                            onSelectChoice(index, choice)
-                        },
-                        leadingContent = {
-                            SelectedLeadingContent(choice.index == currentChoice)
-                        },
-                        headlineContent = {
-                            Text(
-                                text = choice.streamTitle ?: choice.displayTitle,
-                            )
-                        },
-                        supportingContent = {
-                            if (choice.streamTitle != null) Text(choice.displayTitle)
-                        },
-                        interactionSource = interactionSource,
-                        modifier = Modifier.focusRequester(focusRequesters[index]),
+            itemsIndexed(choices) { index, choice ->
+                GlassMenuRow(
+                    title = choice.streamTitle ?: choice.displayTitle,
+                    subtitle = if (choice.streamTitle != null) choice.displayTitle else null,
+                    checked = choice.index == currentChoice,
+                    onClick = {
+                        onDismissRequest()
+                        onSelectChoice(index, choice)
+                    },
+                    focusRequester = focusRequesters[index],
+                )
+            }
+            if (enhanceDialogue != null) {
+                item(key = "enhance_dialogue_separator") { GlassMenuSeparator() }
+                item(key = "enhance_dialogue") {
+                    GlassMenuRow(
+                        title = stringResource(R.string.enhance_dialogue),
+                        checked = enhanceDialogue,
+                        onClick = { onEnhanceDialogue(!enhanceDialogue) },
                     )
                 }
             }
         }
     }
+}
+
+/** "1.0" → "1×", ".5" → "0.5×", as tvOS labels speeds. */
+fun speedLabel(value: String): String {
+    val v = value.toFloatOrNull() ?: return value
+    val text = if (v == v.toInt().toFloat()) v.toInt().toString() else v.toString().trimEnd('0')
+    return "$text\u00D7"
 }

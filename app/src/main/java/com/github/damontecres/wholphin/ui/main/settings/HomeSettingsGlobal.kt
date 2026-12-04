@@ -2,10 +2,6 @@ package com.github.damontecres.wholphin.ui.main.settings
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,9 +11,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.tv.material3.Icon
-import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.preferences.AppPreference
@@ -37,13 +30,7 @@ fun HomeSettingsGlobal(
     val firstFocus: FocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { firstFocus.tryRequestFocus() }
     Column(modifier = modifier) {
-        Text(
-            text = stringResource(R.string.settings),
-            style = MaterialTheme.typography.titleLarge,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        HorizontalDivider()
+        TitleText(stringResource(R.string.settings))
         HomeSettingsLazyColumn(
             modifier =
                 modifier
@@ -98,36 +85,8 @@ fun HomeSettingsGlobal(
                     modifier = Modifier,
                 )
             }
-            item { HorizontalDivider() }
-            item {
-                HomeSettingsListItem(
-                    selected = false,
-                    headlineText = stringResource(R.string.increase_all_cards_size),
-                    leadingContent = {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowUp,
-                            contentDescription = null,
-                        )
-                    },
-                    onClick = { onClickResize.invoke(1) },
-                    modifier = Modifier,
-                )
-            }
-            item {
-                HomeSettingsListItem(
-                    selected = false,
-                    headlineText = stringResource(R.string.decrease_all_cards_size),
-                    leadingContent = {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = null,
-                        )
-                    },
-                    onClick = { onClickResize.invoke(-1) },
-                    modifier = Modifier,
-                )
-            }
-            item { HorizontalDivider() }
+            // Glassfin: no card resizing (Home uses Apple's fixed tile sizes).
+            item { HorizontalDivider(color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.12f)) }
             item {
                 HomeSettingsListItem(
                     selected = false,

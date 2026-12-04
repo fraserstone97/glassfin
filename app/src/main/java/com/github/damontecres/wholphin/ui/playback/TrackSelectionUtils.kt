@@ -24,6 +24,8 @@ object TrackSelectionUtils {
         audioIndex: Int?,
         subtitleIndex: Int?,
         source: MediaSourceInfo,
+        /** MPV loads only the chosen sidecar, under its own ids: take its one external track. */
+        anyExternal: Boolean = false,
     ): TrackSelectionResult {
         val paramsBuilder = trackSelectionParams.buildUpon()
         val subtitleSelected =
@@ -31,7 +33,10 @@ object TrackSelectionUtils {
                 val subtitleIsExternal = source.findExternalSubtitle(subtitleIndex) != null
                 val chosenTrack =
                     if (subtitleIsExternal) {
+                        // Glassfin: every sidecar is loaded (id "e:<index>"), so pick this one by id
                         tracks.groups.firstOrNull { group ->
+                            group.type == C.TRACK_TYPE_TEXT && group.isExternalIndex(subtitleIndex)
+                        } ?: tracks.groups.takeIf { anyExternal }?.firstOrNull { group ->
                             group.type == C.TRACK_TYPE_TEXT && group.isExternal
                         }
                     } else {
@@ -147,8 +152,12 @@ object TrackSelectionUtils {
     private val Tracks.Group.isExternal: Boolean
         get() =
             trackFormats.any {
-                it.id?.contains(":e:") == true
+                it.id?.contains(":e:") == true || it.id?.startsWith("e:") == true
             }
+
+    /** The sidecar added as "e:<index>" (ExoPlayer prefixes the id with its source number). */
+    private fun Tracks.Group.isExternalIndex(index: Int): Boolean =
+        trackFormats.any { it.id == "e:$index" || it.id?.endsWith(":e:$index") == true }
 
     private fun Iterable<Tracks.Group>.sortedById(): List<Tracks.Group> =
         mapNotNull { track ->

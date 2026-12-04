@@ -24,60 +24,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.DiscoverItem
-import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.ui.ifElse
-import com.github.damontecres.wholphin.ui.rememberInt
-
-@Composable
-fun PersonRow(
-    people: List<Person>,
-    onClick: (Person) -> Unit,
-    modifier: Modifier = Modifier,
-    @StringRes title: Int = R.string.people_title,
-    onLongClick: ((Int, Person) -> Unit)? = null,
-) {
-    val firstFocus = remember { FocusRequester() }
-    var position by rememberInt()
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier,
-    ) {
-        Text(
-            text = stringResource(title),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(start = 8.dp),
-        )
-        LazyRow(
-            state = rememberLazyListState(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(8.dp),
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .focusRestorer(firstFocus),
-        ) {
-            itemsIndexed(people) { index, person ->
-                PersonCard(
-                    person = person,
-                    onClick = {
-                        position = index
-                        onClick.invoke(person)
-                    },
-                    onLongClick = {
-                        position = index
-                        onLongClick?.invoke(index, person)
-                    },
-                    modifier =
-                        Modifier
-                            .width(personRowCardWidth)
-                            .ifElse(index == position, Modifier.focusRequester(firstFocus))
-                            .animateItem(),
-                )
-            }
-        }
-    }
-}
 
 @Composable
 fun DiscoverPersonRow(

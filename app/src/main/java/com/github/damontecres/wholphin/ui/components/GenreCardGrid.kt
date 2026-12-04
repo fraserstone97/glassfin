@@ -26,8 +26,6 @@ import com.github.damontecres.wholphin.services.ImageUrlService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.ui.OneTimeLaunchedEffect
 import com.github.damontecres.wholphin.ui.SlimItemFields
-import com.github.damontecres.wholphin.ui.cards.GenreCard
-import com.github.damontecres.wholphin.ui.detail.CardGrid
 import com.github.damontecres.wholphin.ui.detail.CardGridItem
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.tryRequestFocus
@@ -305,43 +303,44 @@ fun GenreCardGrid(
 
         is DataLoadingState.Success<BaseItem> -> {
             Box(modifier = modifier) {
-                LaunchedEffect(Unit) { gridFocusRequester.tryRequestFocus() }
+                val tabBarFocused = com.github.damontecres.wholphin.ui.glass.LocalGlassTabBarFocused.current
+                LaunchedEffect(Unit) { if (!tabBarFocused()) gridFocusRequester.tryRequestFocus() }
                 val item = st.data
-                CardGrid(
-                    pager = state.genres,
-                    onClickItem = { _, genre ->
-                        viewModel.navigationManager.navigateTo(
-                            createGenreDestination(
-                                genreId = genre.id,
-                                genreName = genre.name,
-                                parentId = itemId,
-                                parentName = item.title,
-                                includeItemTypes = includeItemTypes,
-                                collectionType = collectionType,
-                            ),
-                        )
-                    },
-                    onLongClickItem = { _, _ -> },
-                    onClickPlay = { _, _ -> },
-                    letterPosition = { viewModel.positionOfLetter(it) },
+                // Glassfin: Apple's category tiles, four across.
+                com.github.damontecres.wholphin.ui.glass.GlassGrid(
+                    items = state.genres,
+                    shape = com.github.damontecres.wholphin.ui.glass.LockupShape.Landscape,
                     gridFocusRequester = gridFocusRequester,
-                    showJumpButtons = false,
-                    showLetterButtons = true,
-                    modifier = Modifier.fillMaxSize(),
                     initialPosition = initialPosition,
-                    positionCallback = { columns, position ->
-                    },
-                    columns = columns,
-                    spacing = spacing,
-                    cardContent = { (item, index, onClick, onLongClick, widthPx, mod) ->
-                        GenreCard(
-                            genre = item,
-                            onClick = onClick,
-                            onLongClick = onLongClick,
-                            modifier = mod,
+                    letterPosition = { viewModel.positionOfLetter(it) },
+                    modifier = Modifier.fillMaxSize(),
+                ) { _, genre, focusRequester, onFocus ->
+                    if (genre == null) {
+                        com.github.damontecres.wholphin.ui.glass.PlaceholderTile(
+                            com.github.damontecres.wholphin.ui.glass.LockupShape.Landscape,
+                            reserveCaption = false,
                         )
-                    },
-                )
+                    } else {
+                        com.github.damontecres.wholphin.ui.glass.CategoryTile(
+                            title = genre.name,
+                            imageUrl = genre.imageUrl,
+                            onClick = {
+                                viewModel.navigationManager.navigateTo(
+                                    createGenreDestination(
+                                        genreId = genre.id,
+                                        genreName = genre.name,
+                                        parentId = itemId,
+                                        parentName = item.title,
+                                        includeItemTypes = includeItemTypes,
+                                        collectionType = collectionType,
+                                    ),
+                                )
+                            },
+                            onFocus = onFocus,
+                            focusRequester = focusRequester,
+                        )
+                    }
+                }
             }
         }
     }

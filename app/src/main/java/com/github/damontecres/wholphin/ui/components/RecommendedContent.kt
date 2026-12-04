@@ -38,7 +38,6 @@ import com.github.damontecres.wholphin.ui.detail.PlaylistDialog
 import com.github.damontecres.wholphin.ui.detail.music.addToQueue
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
-import com.github.damontecres.wholphin.ui.main.HomePageContent
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.rememberPosition
 import com.github.damontecres.wholphin.ui.toBaseItems
@@ -405,8 +404,11 @@ fun RecommendedContent(
                     )
                 }
 
-            HomePageContent(
+            // Glassfin: the library's suggestions as Apple shelves (no hero).
+            val chrome = com.github.damontecres.wholphin.ui.glass.nav.LocalGlassChrome.current
+            com.github.damontecres.wholphin.ui.glass.home.GlassHomeContent(
                 homeRows = state.rows,
+                slides = emptyList(),
                 position = position,
                 onClickItem = { _, item ->
                     viewModel.navigationManager.navigateTo(item.destination())
@@ -425,11 +427,9 @@ fun RecommendedContent(
                             actions = contextActions,
                         )
                 },
-                onClickPlay = { _, item ->
-                    viewModel.navigationManager.navigateTo(Destination.Playback(item))
-                },
                 onFocusPosition = {
                     position = it
+                    if (it.row < 0) return@GlassHomeContent
                     val nonEmptyRowBefore =
                         state.rows
                             .subList(0, it.row)
@@ -443,11 +443,10 @@ fun RecommendedContent(
                         ),
                     )
                 },
-                showClock = preferences.appPreferences.interfacePreferences.showClock,
-                onUpdateBackdrop = viewModel::updateBackdrop,
-                showLogo = preferences.appPreferences.interfacePreferences.showLogos,
-                showViewMore = true,
-                onClickViewMore = viewModel::onClickViewMore,
+                onHeroPlay = {},
+                onHeroOpen = {},
+                onHeroFavorite = {},
+                onScrolledChange = { chrome.scrolled = it },
                 modifier = modifier,
             )
         }

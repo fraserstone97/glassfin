@@ -1,5 +1,8 @@
 package com.github.damontecres.wholphin.ui.playback.overlay
 
+import com.github.damontecres.wholphin.ui.glass.ap
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.shadow
 import androidx.annotation.FloatRange
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -22,7 +25,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.MaterialTheme
 import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
@@ -84,7 +86,7 @@ fun SeekPreviewImage(
     val context = LocalContext.current
 
     if (previewImageUrl.isNotNullOrBlank()) {
-        val height = 160.dp
+        val height = 112.ap * 2
         val width = height * (trickPlayInfo.width.toFloat() / trickPlayInfo.height)
         val scale = with(LocalDensity.current) { width.toPx() / trickPlayInfo.width }
 
@@ -110,9 +112,12 @@ fun SeekPreviewImage(
         val y = (tileIndex / trickPlayInfo.tileWidth) // y position
         Box(
             modifier =
+                // Glassfin: a rounded frame with a fine light rim, as tvOS's scrub preview.
                 modifier
-                    .border(1.5.dp, color = MaterialTheme.colorScheme.border)
+                    .shadow(16.dp, RoundedCornerShape(24.ap))
+                    .clip(RoundedCornerShape(24.ap))
                     .background(Color.Black)
+                    .border(2.ap, Color.White.copy(alpha = 0.35f), RoundedCornerShape(24.ap))
                     .height(height)
                     .width(width),
         ) {

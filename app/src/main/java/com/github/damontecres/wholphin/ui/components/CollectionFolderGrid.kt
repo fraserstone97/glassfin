@@ -4,13 +4,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,12 +21,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.filter.FilterValueOption
@@ -40,11 +35,8 @@ import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.ui.AspectRatios
 import com.github.damontecres.wholphin.ui.cards.GridCard
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
-import com.github.damontecres.wholphin.ui.detail.CardGrid
 import com.github.damontecres.wholphin.ui.detail.GridItemDetails
 import com.github.damontecres.wholphin.ui.ifElse
-import com.github.damontecres.wholphin.ui.main.HomePageHeader
-import com.github.damontecres.wholphin.ui.util.ScrollToTopBringIntoViewSpec
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ItemSortBy
@@ -67,52 +59,36 @@ fun CollectionFolderViewScope.CollectionFolderGrid(
     modifier: Modifier = Modifier,
     positionCallback: ((columns: Int, position: Int) -> Unit)? = null,
 ) {
-    Box(modifier = modifier) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(0.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            val defaultBringIntoViewSpec = LocalBringIntoViewSpec.current
-            val density = LocalDensity.current
-            AnimatedVisibility(viewOptions.showDetails) {
-                HomePageHeader(
-                    item = focusedItem,
-                    showLogo = preferences.appPreferences.interfacePreferences.showLogos,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(200.dp)
-                            .padding(HeaderUtils.padding),
-                )
+    // Glassfin: tvOS's grid of lockups in place of Wholphin's card grid.
+    val people = items.firstOrNull { it != null }?.type == org.jellyfin.sdk.model.api.BaseItemKind.PERSON
+    val shape =
+        if (people) {
+            com.github.damontecres.wholphin.ui.glass.LockupShape.Person
+        } else {
+            when (viewOptions.aspectRatio) {
+            com.github.damontecres.wholphin.ui.AspectRatio.TALL -> com.github.damontecres.wholphin.ui.glass.LockupShape.Poster
+            com.github.damontecres.wholphin.ui.AspectRatio.SQUARE -> com.github.damontecres.wholphin.ui.glass.LockupShape.Square
+            else -> com.github.damontecres.wholphin.ui.glass.LockupShape.Landscape
             }
-            CardGrid(
-                pager = items,
-                onClickItem = onClickItem,
-                onLongClickItem = onLongClickItem,
-                onClickPlay = onClickPlay,
-                letterPosition = letterPosition,
-                gridFocusRequester = gridFocusRequester,
-                showJumpButtons = false, // TODO add preference
-                showLetterButtons = sortAndDirection.sort == ItemSortBy.SORT_NAME,
-                modifier = Modifier.fillMaxSize(),
-                initialPosition = initialPosition,
-                positionCallback = positionCallback,
-                cardContent = { details ->
-                    cardContent.invoke(this@CollectionFolderGrid, details)
-                },
-                columns = viewOptions.columns,
-                spacing = viewOptions.spacing.dp,
-                bringIntoViewSpec =
-                    remember(viewOptions, density) {
-                        val spacingPx = with(density) { viewOptions.spacing.dp.toPx() }
-                        if (viewOptions.showDetails) {
-                            ScrollToTopBringIntoViewSpec(spacingPx)
-                        } else {
-                            defaultBringIntoViewSpec
-                        }
-                    },
-            )
         }
+    com.github.damontecres.wholphin.ui.glass.GlassGrid(
+        items = items,
+        shape = shape,
+        gridFocusRequester = gridFocusRequester,
+        initialPosition = initialPosition,
+        onPlay = onClickPlay,
+        letterPosition = if (sortAndDirection.sort == ItemSortBy.SORT_NAME) letterPosition else null,
+        positionCallback = positionCallback,
+        modifier = modifier,
+    ) { index, item, focusRequester, onFocus ->
+        com.github.damontecres.wholphin.ui.glass.ItemTile(
+            item = item,
+            shape = shape,
+            onClick = { onClickItem(index, it) },
+            onLongClick = { onLongClickItem(index, it) },
+            onFocus = onFocus,
+            focusRequester = focusRequester,
+        )
     }
 }
 
@@ -257,13 +233,17 @@ fun GridTitle(
     title: String,
     modifier: Modifier = Modifier,
 ) = Text(
+    // Glassfin: tvOS's page title, large and bold at the safe area's left edge.
     text = title,
-    style = MaterialTheme.typography.displaySmall,
-    color = MaterialTheme.colorScheme.onBackground,
-    textAlign = TextAlign.Center,
+    style = com.github.damontecres.wholphin.ui.glass.GlassType.Title2.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+    color = com.github.damontecres.wholphin.ui.glass.GlassColors.Label,
+    textAlign = TextAlign.Start,
     maxLines = 1,
     overflow = TextOverflow.Ellipsis,
-    modifier = modifier.fillMaxWidth(),
+    modifier =
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = com.github.damontecres.wholphin.ui.glass.GlassLayout.SAFE_X.dp / 2),
 )
 
 data class GridClickActions(
@@ -307,17 +287,23 @@ fun CollectionFolderHeader(
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (showTitle) {
-                GridTitle(title)
+                // Glassfin: on a top-level page the sidebar's pill already names it, top left;
+                // the title's line stays empty so the buttons below clear the pill
+                if (com.github.damontecres.wholphin.ui.glass.nav.LocalGlassChrome.current.pill) {
+                    Spacer(Modifier.height(com.github.damontecres.wholphin.ui.glass.GlassType.Title2.lineHeight.value.dp))
+                } else {
+                    GridTitle(title)
+                }
             }
-            val endPadding =
-                16.dp + if (sortAndDirection.sort == ItemSortBy.SORT_NAME) 24.dp else 0.dp
+            // Glassfin: the controls line up with the grid's safe area (no letter bar to clear).
+            val safeX = com.github.damontecres.wholphin.ui.glass.GlassLayout.SAFE_X.dp / 2
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier =
                     Modifier
-                        .padding(start = 16.dp, end = endPadding)
+                        .padding(start = safeX, end = safeX)
                         .fillMaxWidth(),
             ) {
                 Row(

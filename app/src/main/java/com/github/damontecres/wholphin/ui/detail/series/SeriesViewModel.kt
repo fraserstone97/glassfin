@@ -119,6 +119,68 @@ class SeriesViewModel
 
         val position = MutableStateFlow(SeriesOverviewPosition(0, 0))
 
+        /**
+         * Glassfin: the episode the series page's Play button plays (in progress or next up, else
+         * the first), so the button can say "Resume S2, E3" / "Play S1, E1".
+         */
+        val nextUp = MutableStateFlow<BaseItem?>(null)
+
+        fun loadNextUp() {
+            if (seriesPageType != SeriesPageType.DETAILS) return
+            viewModelScope.launchIO {
+                try {
+                    val fields = listOf(ItemFields.MEDIA_SOURCES, ItemFields.OVERVIEW, ItemFields.PARENT_ID)
+                    // Opened from an episode (Continue Watching, search): that episode leads,
+                    // unless it has been watched since.
+                    val asked =
+                        seasonEpisodeIds?.episodeId?.let { id ->
+                            api.userLibraryApi
+                                .getItem(id)
+                                .content
+                                .takeIf { it.userData?.played != true }
+                        }
+                    val next =
+                        asked ?: api.tvShowsApi
+                            .getNextUp(seriesId = seriesId, fields = fields, enableResumable = true)
+                            .content.items
+                            .firstOrNull()
+                            ?: api.tvShowsApi
+                                .getEpisodes(seriesId, limit = 1, fields = fields)
+                                .content.items
+                                .firstOrNull()
+                    nextUp.value = next?.let { BaseItem(it) }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.e(ex, "Error fetching next up for %s", seriesId)
+                }
+            }
+        }
+
+        /** Glassfin: load a season's episodes, starting at [episodeId] / [episodeNumber]. */
+        fun loadEpisodesAt(
+            seasonId: UUID,
+            seasonNum: Int?,
+            episodeId: UUID?,
+            episodeNumber: Int?,
+        ) {
+            val current = state.value.episodes as? EpisodeList.Success
+            if (current?.seasonId == seasonId) return
+            _state.update { it.copy(episodes = EpisodeList.Loading) }
+            viewModelScope.launchIO(ExceptionHandler(true)) {
+                val episodes =
+                    try {
+                        loadEpisodesInternal(seasonId, seasonNum, episodeId, episodeNumber)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.e(e, "Error loading episodes for $seriesId for season $seasonId")
+                        EpisodeList.Error(e)
+                    }
+                _state.update { it.copy(episodes = episodes) }
+            }
+        }
+
         init {
             viewModelScope.launchIO {
                 Timber.v("Start")
@@ -292,6 +354,18 @@ class SeriesViewModel
         }
 
         fun onResumePage() {
+            loadNextUp()
+            // Progress may have changed while playing: reload the season on show.
+            (state.value.episodes as? EpisodeList.Success)?.let { eps ->
+                viewModelScope.launchIO {
+                    try {
+                        eps.episodes.refresh()
+                        _state.update { it.copy(episodes = eps.copy()) }
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Error refreshing episodes")
+                    }
+                }
+            }
             state.value.series.successValue?.let { item ->
                 viewModelScope.launchDefault { backdropService.submit(item) }
                 viewModelScope.launchDefault {

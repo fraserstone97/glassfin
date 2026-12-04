@@ -1,15 +1,11 @@
 package com.github.damontecres.wholphin.ui.setup
 
 import android.widget.Toast
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -30,23 +26,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.JellyfinServer
 import com.github.damontecres.wholphin.data.model.JellyfinUser
 import com.github.damontecres.wholphin.services.SetupDestination
-import com.github.damontecres.wholphin.ui.components.BasicDialog
-import com.github.damontecres.wholphin.ui.components.CircularProgress
-import com.github.damontecres.wholphin.ui.components.EditTextBox
 import com.github.damontecres.wholphin.ui.components.ErrorMessage
 import com.github.damontecres.wholphin.ui.components.LoadingPage
-import com.github.damontecres.wholphin.ui.components.TextButton
-import com.github.damontecres.wholphin.ui.dimAndBlur
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.serverSupportedMessage
@@ -130,59 +118,27 @@ fun SwitchUserContent(
         }
 
         LoadingState.Success -> {
-            Box(
-                modifier = modifier.dimAndBlur(showAddUser || switchUserWithPin != null),
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.Center)
-                            .padding(16.dp),
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.select_user),
-                            style = MaterialTheme.typography.displaySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = server.name ?: server.url,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    UserList(
-                        users = state.users,
-                        currentUser = currentUser,
-                        onSwitchUser = { user ->
-                            if (user.accessToken == null || user.requireLogin) {
-                                showAddUserDialog(user)
-                            } else if (user.hasPin) {
-                                switchUserWithPin = user
-                            } else {
-                                trySwitchUser(user)
-                            }
-                        },
-                        onAddUser = {
-                            showAddUserDialog(null)
-                        },
-                        onRemoveUser = { user ->
-                            viewModel.removeUser(user)
-                        },
-                        onSwitchServer = {
-                            viewModel.setupNavigationManager.navigateTo(
-                                SetupDestination.ServerList,
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+            Box(modifier = modifier) {
+                // Glassfin: tvOS's "Who's Watching?".
+                com.github.damontecres.wholphin.ui.glass.setup.GlassProfilePicker(
+                    users = state.users,
+                    currentUserId = currentUser?.id,
+                    serverName = server.name ?: server.url,
+                    onSwitchUser = { user ->
+                        if (user.accessToken == null || user.requireLogin) {
+                            showAddUserDialog(user)
+                        } else if (user.hasPin) {
+                            switchUserWithPin = user
+                        } else {
+                            trySwitchUser(user)
+                        }
+                    },
+                    onAddUser = { showAddUserDialog(null) },
+                    onRemoveUser = { user -> viewModel.removeUser(user) },
+                    onSwitchServer = {
+                        viewModel.setupNavigationManager.navigateTo(SetupDestination.ServerList)
+                    },
+                )
                 val resources = LocalResources.current
                 val message =
                     remember(resources, state.serverVersionSupported) {
@@ -205,175 +161,128 @@ fun SwitchUserContent(
                 viewModel.initiateQuickConnect(server, addUser)
             }
         }
-        BasicDialog(
-            onDismissRequest = {
-                viewModel.cancelQuickConnect()
-                hideAddUserDialog()
-            },
-            properties =
-                DialogProperties(
-                    usePlatformDefaultWidth = false,
-                ),
+        // Glassfin: tvOS's sign-in step, full screen over the setup backdrop.
+        val serverName = server.name ?: server.url
+        val cancel = {
+            viewModel.cancelQuickConnect()
+            hideAddUserDialog()
+        }
+        com.github.damontecres.wholphin.ui.glass.setup.GlassSetupSheet(
+            title = if (addUser != null) "Sign In as ${addUser?.name ?: ""}" else "Add User",
+            subtitle = serverName,
+            onDismissRequest = cancel,
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier =
-                    Modifier
-                        .focusGroup()
-                        .padding(16.dp)
-                        .fillMaxWidth(.4f),
-            ) {
-                if (useQuickConnect) {
-                    if (state.quickConnectStatus == null && state.switchUserState !is LoadingState.Error) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier =
-                                Modifier
-                                    .height(32.dp)
-                                    .align(Alignment.CenterHorizontally),
-                        ) {
-                            CircularProgress(Modifier.size(20.dp))
-                            Text(
-                                text = "Waiting for Quick Connect code...",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier,
-                            )
-                        }
-                    } else if (state.quickConnectStatus != null) {
-                        Text(
-                            text = "Use Quick Connect on your device to authenticate to ${server.name ?: server.url}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            text = state.quickConnectStatus?.code ?: "Failed to get code",
-                            style = MaterialTheme.typography.displayMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                        )
-                    }
-                    UserStateError(state.switchUserState)
-                    TextButton(
-                        stringRes = R.string.username_or_password,
-                        onClick = {
-                            viewModel.cancelQuickConnect()
-                            viewModel.clearSwitchUserState()
-                            useQuickConnect = false
-                        },
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                    )
-                } else {
-                    var password by remember { mutableStateOf("") }
-                    val onSubmit = {
-                        viewModel.login(
-                            server,
-                            addUser,
-                            username,
-                            password,
-                        )
-                    }
-                    val focusRequester = remember { FocusRequester() }
-                    val passwordFocusRequester = remember { FocusRequester() }
-                    LaunchedEffect(Unit) {
-                        if (username.isBlank()) {
-                            focusRequester.tryRequestFocus()
-                        } else {
-                            passwordFocusRequester.tryRequestFocus()
-                        }
-                    }
-                    Text(
-                        text = "Enter username/password to login to ${server.name ?: server.url}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    UserStateError(state.switchUserState)
+            val firstFocus = remember { FocusRequester() }
+            if (useQuickConnect) {
+                LaunchedEffect(Unit) { firstFocus.tryRequestFocus() }
+                val code = state.quickConnectStatus?.code
+                if (state.quickConnectStatus == null && state.switchUserState !is LoadingState.Error) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.username),
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
-                        EditTextBox(
-                            value = username,
-                            onValueChange = { username = it },
-                            keyboardOptions =
-                                KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.None,
-                                    autoCorrectEnabled = false,
-                                    keyboardType = KeyboardType.Text,
-                                    imeAction = ImeAction.Next,
-                                ),
-                            keyboardActions =
-                                KeyboardActions(
-                                    onNext = {
-                                        passwordFocusRequester.tryRequestFocus()
-                                    },
-                                ),
-                            //                                onKeyboardAction = {
-//                                    passwordFocusRequester.tryRequestFocus()
-//                                },
-                            isInputValid = { state.switchUserState !is LoadingState.Error },
-                            modifier = Modifier.focusRequester(focusRequester),
-                        )
+                        com.github.damontecres.wholphin.ui.glass.GlassSpinner(sizePx = 40)
+                        com.github.damontecres.wholphin.ui.glass.setup.SetupText("Getting a Quick Connect code…")
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.password),
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
-                        LaunchedEffect(password) {
-                            viewModel.clearSwitchUserState()
-                        }
-                        EditTextBox(
-                            value = password,
-                            onValueChange = { password = it },
-                            keyboardOptions =
-                                KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.None,
-                                    autoCorrectEnabled = false,
-                                    keyboardType = KeyboardType.Password,
-                                    imeAction = ImeAction.Go,
-                                ),
-                            keyboardActions =
-                                KeyboardActions(
-                                    onGo = { onSubmit.invoke() },
-                                ),
-                            isInputValid = { state.switchUserState !is LoadingState.Error },
-                            modifier = Modifier.focusRequester(passwordFocusRequester),
-                        )
+                } else if (state.quickConnectStatus != null) {
+                    com.github.damontecres.wholphin.ui.glass.setup.SetupText(
+                        "On a phone or computer signed in to Jellyfin, open your profile, choose " +
+                            "Quick Connect and enter this code.",
+                    )
+                    com.github.damontecres.wholphin.ui.glass.setup.QuickConnectCode(code ?: "––––––")
+                }
+                UserStateError(state.switchUserState)
+                com.github.damontecres.wholphin.ui.glass.GlassButton(
+                    text = "Use Username and Password",
+                    onClick = {
+                        viewModel.cancelQuickConnect()
+                        viewModel.clearSwitchUserState()
+                        useQuickConnect = false
+                    },
+                    focusRequester = firstFocus,
+                    modifier = Modifier.padding(top = 24.dp),
+                )
+            } else {
+                var password by remember { mutableStateOf("") }
+                val onSubmit = {
+                    viewModel.login(
+                        server,
+                        addUser,
+                        username,
+                        password,
+                    )
+                }
+                val passwordFocusRequester = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    if (username.isBlank()) {
+                        firstFocus.tryRequestFocus()
+                    } else {
+                        passwordFocusRequester.tryRequestFocus()
                     }
-                    TextButton(
-                        stringRes = R.string.login,
+                }
+                LaunchedEffect(password) {
+                    viewModel.clearSwitchUserState()
+                }
+                val failed = state.switchUserState is LoadingState.Error
+                com.github.damontecres.wholphin.ui.glass.GlassTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    placeholder = stringResource(R.string.username),
+                    isError = failed,
+                    focusRequester = firstFocus,
+                    keyboardOptions =
+                        KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Next,
+                        ),
+                    keyboardActions = KeyboardActions(onNext = { passwordFocusRequester.tryRequestFocus() }),
+                )
+                com.github.damontecres.wholphin.ui.glass.GlassTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    placeholder = stringResource(R.string.password),
+                    password = true,
+                    isError = failed,
+                    focusRequester = passwordFocusRequester,
+                    keyboardOptions =
+                        KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Go,
+                        ),
+                    keyboardActions = KeyboardActions(onGo = { onSubmit.invoke() }),
+                )
+                UserStateError(state.switchUserState)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    modifier = Modifier.padding(top = 12.dp),
+                ) {
+                    com.github.damontecres.wholphin.ui.glass.GlassButton(
+                        text = "Sign In",
                         onClick = { onSubmit.invoke() },
                         enabled = username.isNotNullOrBlank(),
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
                     )
+                    if (state.quickConnectEnabled) {
+                        com.github.damontecres.wholphin.ui.glass.GlassButton(
+                            text = "Use Quick Connect",
+                            onClick = {
+                                viewModel.clearSwitchUserState()
+                                useQuickConnect = true
+                                viewModel.initiateQuickConnect(server, addUser)
+                            },
+                        )
+                    }
                 }
-                if (state.loginAttempts > 2) {
-                    Text(
-                        text = "Trouble logging in?",
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                    )
-                    TextButton(
-                        stringRes = R.string.show_debug_info,
-                        onClick = {
-                            viewModel.navigationManager.navigateTo(Destination.Debug)
-                        },
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                    )
-                }
+            }
+            if (state.loginAttempts > 2) {
+                com.github.damontecres.wholphin.ui.glass.setup.SetupText("Trouble signing in?", Modifier.padding(top = 24.dp))
+                com.github.damontecres.wholphin.ui.glass.GlassButton(
+                    text = stringResource(R.string.show_debug_info),
+                    onClick = { viewModel.navigationManager.navigateTo(Destination.Debug) },
+                )
             }
         }
     }
@@ -389,6 +298,7 @@ fun SwitchUserContent(
                     trySwitchUser(user)
                 }
             },
+            pin = user.pin,
         )
     }
 }
@@ -405,23 +315,14 @@ private fun UserStateError(
                 modifier = modifier,
             ) {
                 s.message?.let {
-                    Text(
-                        text = it,
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                    com.github.damontecres.wholphin.ui.glass.setup.SetupText(it, color = ErrorRed)
                 }
                 if (s.exception != null) {
                     s.exception.localizedMessage?.let {
-                        Text(
-                            text = it,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        com.github.damontecres.wholphin.ui.glass.setup.SetupText(it, color = ErrorRed)
                     }
                     s.exception.cause?.localizedMessage?.let {
-                        Text(
-                            text = "Cause: $it",
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                        com.github.damontecres.wholphin.ui.glass.setup.SetupText("Cause: $it", color = ErrorRed)
                     }
                 }
             }
@@ -430,3 +331,5 @@ private fun UserStateError(
         else -> {}
     }
 }
+
+private val ErrorRed = androidx.compose.ui.graphics.Color(0xFFFF453A)

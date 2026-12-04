@@ -50,11 +50,15 @@ fun MainContent(
     modifier: Modifier = Modifier,
 ) {
     val preferences by rememberUpdatedState(userPreferences)
+    // Glassfin: transparent over the window's black (see MainActivity).
     Surface(
-        modifier =
-            modifier
-                .background(MaterialTheme.colorScheme.background),
+        modifier = modifier,
         shape = RectangleShape,
+        colors =
+            androidx.tv.material3.SurfaceDefaults.colors(
+                containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ),
     ) {
 //                            val backStack = rememberNavBackStack(SetupDestination.Loading)
 //                            setupNavigationManager.backStack = backStack
@@ -69,6 +73,9 @@ fun MainContent(
                         rememberSaveableStateHolderNavEntryDecorator(),
                         rememberViewModelStoreNavEntryDecorator(),
                     ),
+                // Glassfin: the Apple TV app's 300 ms one-sided crossfade.
+                transitionSpec = { com.github.damontecres.wholphin.ui.glass.GlassTransitions.push },
+                popTransitionSpec = { com.github.damontecres.wholphin.ui.glass.GlassTransitions.pop },
                 entryProvider = { key ->
                     key as SetupDestination
                     NavEntry(key) {

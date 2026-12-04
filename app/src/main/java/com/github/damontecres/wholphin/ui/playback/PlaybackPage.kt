@@ -1,5 +1,10 @@
 package com.github.damontecres.wholphin.ui.playback
 
+import com.github.damontecres.wholphin.ui.playback.overlay.playerSubtitle
+import com.github.damontecres.wholphin.ui.glass.glassUrl
+import com.github.damontecres.wholphin.ui.glass.TileArt
+import com.github.damontecres.wholphin.ui.glass.ap
+import androidx.compose.animation.scaleIn
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -26,7 +31,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -68,7 +72,6 @@ import androidx.media3.ui.compose.modifiers.resizeWithContentScale
 import androidx.media3.ui.compose.state.rememberPlayPauseButtonState
 import androidx.media3.ui.compose.state.rememberPresentationState
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.surfaceColorAtElevation
 import com.github.damontecres.wholphin.mpv.MpvPlayer
 import com.github.damontecres.wholphin.preferences.AssPlaybackMode
 import com.github.damontecres.wholphin.preferences.DpadSeekMode
@@ -91,14 +94,15 @@ import com.github.damontecres.wholphin.ui.playback.overlay.SkipSegmentButton
 import com.github.damontecres.wholphin.ui.playback.overlay.rememberSeekBarState
 import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.applyTo
 import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.calculateEdgeSize
-import com.github.damontecres.wholphin.ui.seasonEpisode
 import com.github.damontecres.wholphin.ui.tryRequestFocus
 import com.github.damontecres.wholphin.util.ExceptionHandler
+import com.github.damontecres.wholphin.util.audio.InAppStereoMix
 import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.Media3SubtitleOverride
 import io.github.peerless2012.ass.media.widget.AssSubtitleView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.jellyfin.sdk.model.api.MediaStreamType
 import org.jellyfin.sdk.model.extensions.ticks
 import timber.log.Timber
 import kotlin.time.Duration
@@ -271,9 +275,12 @@ fun PlaybackPageContent(
                 dpadSeekMode = prefs.dpadSeekMode,
                 onSeekToNext = viewModel::playNextUp,
                 onPSeekToPrevious = viewModel::playPrevious,
+                onSkipBack = viewModel::skipBackWithSubtitles,
             )
         }
 
+    // Glassfin: tvOS's "Enhance Dialogue" for surround sound the app mixes to stereo
+    var enhanceDialogue by remember { mutableStateOf(InAppStereoMix.enhanceDialogue) }
     val onPlaybackActionClick: (PlaybackAction) -> Unit = {
         when (it) {
             is PlaybackAction.PlaybackSpeed -> {
@@ -326,6 +333,11 @@ fun PlaybackPageContent(
             is PlaybackAction.ChangeBitrate -> {
                 viewModel.changeMaxBitrate(it.maxBitrate)
             }
+
+            is PlaybackAction.EnhanceDialogue -> {
+                enhanceDialogue = it.on
+                viewModel.setEnhanceDialogue(it.on)
+            }
         }
     }
 
@@ -338,7 +350,7 @@ fun PlaybackPageContent(
 
     Box(
         modifier
-            .background(if (state.nextUp == null) Color.Black else MaterialTheme.colorScheme.background),
+            .background(Color.Black),
     ) {
         val playerSize by animateFloatAsState(if (state.nextUp == null) 1f else .6f)
         Box(
@@ -525,8 +537,11 @@ fun PlaybackPageContent(
             var cueCount by remember(density) { mutableIntStateOf(0) }
 
             val subtitleVisible =
-                skipIndicatorDuration == 0L &&
-                    state.currentPlayback?.subtitleIndexEnabled == true &&
+                (
+                    // Glassfin: skip-back subtitles show straight away, under the skip indicator
+                    state.catchUpSubtitles ||
+                        (skipIndicatorDuration == 0L && state.currentPlayback?.subtitleIndexEnabled == true)
+                ) &&
                     !presentationState.coverSurface
 
             AndroidView(
@@ -605,9 +620,11 @@ fun PlaybackPageContent(
         // Ask to skip intros, etc button
         AnimatedVisibility(
             showSegment,
+            enter = fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.9f),
+            exit = fadeOut(tween(200)),
             modifier =
                 Modifier
-                    .padding(40.dp)
+                    .padding(end = 80.ap, bottom = 54.ap)
                     .align(Alignment.BottomEnd),
         ) {
             state.currentSegment?.let { segment ->
@@ -670,13 +687,19 @@ fun PlaybackPageContent(
                     }
                 }
                 NextUpEpisode(
-                    title =
+                    title = it.name,
+                    episodeLine =
                         listOfNotNull(
-                            it.data.seasonEpisode,
-                            it.name,
-                        ).joinToString(" - "),
+                            it.data.seriesName,
+                            playerSubtitle(it)?.substringBefore(" \u00B7 "),
+                        ).joinToString(" \u00B7 "),
+                    countdownFrom = preferences.appPreferences.playbackPreferences.autoPlayNextDelaySeconds.seconds,
                     description = it.data.overview,
-                    imageUrl = LocalImageUrlService.current.rememberImageUrl(it),
+                    imageUrl =
+                        LocalImageUrlService.current.let { svc ->
+                            val d = LocalDensity.current.density
+                            remember(it.id) { svc.glassUrl(it, TileArt.Landscape, (450 * d / 2).toInt(), (254 * d / 2).toInt()) }
+                        },
                     aspectRatio = it.aspectRatio ?: AspectRatios.WIDE,
                     onClick = {
                         viewModel.reportInteraction()
@@ -687,15 +710,9 @@ fun PlaybackPageContent(
                     runtime = it.data.runTimeTicks?.ticks,
                     modifier =
                         Modifier
-                            .padding(8.dp)
-//                                    .height(128.dp)
                             .fillMaxHeight(1 - playerSize)
-                            .fillMaxWidth(.66f)
-                            .align(Alignment.BottomCenter)
-                            .background(
-                                MaterialTheme.colorScheme.surfaceColorAtElevation(2.dp),
-                                shape = RoundedCornerShape(8.dp),
-                            ),
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter),
                 )
             }
         }
@@ -738,6 +755,14 @@ fun PlaybackPageContent(
         }
     }
 
+    // Glassfin: the controls stay up while a menu is open, so closing it returns to its button
+    // (as on tvOS) instead of to bare video.
+    LaunchedEffect(playbackDialog) {
+        val open = playbackDialog
+        if (open != null && open != PlaybackDialogType.SUBTITLE_DELAY && controllerViewState.controlsVisible) {
+            controllerViewState.pulseControls(Long.MAX_VALUE)
+        }
+    }
     playbackDialog?.let { type ->
         PlaybackDialog(
             type = type,
@@ -757,6 +782,15 @@ fun PlaybackPageContent(
                     // See https://github.com/damontecres/Wholphin/issues/164
                     playbackSpeedEnabled = playerBackend == PlayerBackend.MPV || state.currentPlayback?.audioDecoder != null,
                     maxBitrate = state.maxBitrate,
+                    enhanceDialogue =
+                        enhanceDialogue.takeIf {
+                            val playback = state.currentPlayback
+                            val channels =
+                                playback?.mediaSourceInfo?.mediaStreams?.firstOrNull {
+                                    it.type == MediaStreamType.AUDIO && it.index == playback.audioIndex
+                                }?.channels ?: 0
+                            viewModel.stereoMixActive && channels > 2
+                        },
                 ),
             onDismissRequest = {
                 playbackDialog =

@@ -1,33 +1,43 @@
 package com.github.damontecres.wholphin.ui.components
 
+import com.github.damontecres.wholphin.ui.tryRequestFocus
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.Layout
+import androidx.compose.foundation.layout.fillMaxSize
+import com.github.damontecres.wholphin.ui.glass.PressAnchor
+import com.github.damontecres.wholphin.ui.glass.ap
+import kotlin.math.max
+import kotlin.math.roundToInt
+import com.github.damontecres.wholphin.ui.glass.glassPanel
+import com.github.damontecres.wholphin.ui.glass.ProvideGlassFrost
+import com.github.damontecres.wholphin.ui.glass.GlassAlertButton
+import com.github.damontecres.wholphin.ui.glass.GlassAlertContent
+import com.github.damontecres.wholphin.ui.glass.GlassAlert
+import com.github.damontecres.wholphin.ui.glass.GlassMenuSlotRow
+import com.github.damontecres.wholphin.ui.glass.GlassMenuSeparator
+import com.github.damontecres.wholphin.ui.glass.GlassMenuPanel
+import com.github.damontecres.wholphin.ui.glass.GlassMenuDialog
 import android.content.res.Resources
 import android.view.KeyEvent
 import androidx.annotation.StringRes
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,12 +47,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -50,20 +57,16 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Icon
-import androidx.tv.material3.ListItem
 import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import androidx.tv.material3.surfaceColorAtElevation
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.TrackIndex
-import com.github.damontecres.wholphin.preferences.lazyListWrapScrolling
 import com.github.damontecres.wholphin.services.StreamChoiceResult
 import com.github.damontecres.wholphin.ui.FontAwesome
 import com.github.damontecres.wholphin.ui.formatBitrate
@@ -200,6 +203,9 @@ data class DialogItem(
 /**
  * Show a dialog with a list of entries.
  *
+ * Glassfin: tvOS's context menu (454 wide, radius 54, 66 px pill rows). It grows out of the
+ * control that opened it ([AnchoredMenu]), or from the centre when nothing was pressed.
+ *
  * @param waitToLoad items start as disabled for about ~1s, which is useful if the dialog spawned from a long press
  */
 @Composable
@@ -227,18 +233,20 @@ fun DialogPopup(
         } else {
             waiting = false
         }
-        Dialog(
+        val anchor = remember { PressAnchor.take() }
+        GlassMenuDialog(
             onDismissRequest = onDismissRequest,
-            properties = properties,
+            alignment = Alignment.Center,
+            dim = 0.3f,
         ) {
-            val elevatedContainerColor =
-                MaterialTheme.colorScheme.surfaceColorAtElevation(elevation)
+            AnchoredMenu(anchor) { originOf ->
             DialogPopupContent(
                 title = title,
                 dialogItems = dialogItems,
                 waiting = waiting,
                 onDismissRequest = onDismissRequest,
                 dismissOnClick = dismissOnClick,
+                originOf = originOf,
                 modifier =
                     Modifier
                         .onKeyEvent { event ->
@@ -254,17 +262,58 @@ fun DialogPopup(
                                 waiting = false
                             }
                             false
-                        }.shadow(elevation = elevation, shape = RoundedCornerShape(28.0.dp))
-                        .graphicsLayer {
-                            this.clip = true
-                            this.shape = RoundedCornerShape(28.0.dp)
-                        }.drawBehind { drawRect(color = elevatedContainerColor) }
-                        .padding(PaddingValues(24.dp)),
+                        },
             )
+            }
         }
     }
 }
 
+/**
+ * Glassfin: places a context menu as tvOS 26 does, beside the control that opened it. A small
+ * control (a button) gets the menu above it when it sits in the lower half of the screen and
+ * below it otherwise, lined up with its left edge; a large one (a poster held for its menu) gets
+ * it at its side, top edges level, so the poster stays in view. Kept 60 px inside the screen.
+ * The menu grows out of the edge nearest the control. With no [anchor] it sits in the centre.
+ */
+@Composable
+private fun AnchoredMenu(
+    anchor: Rect?,
+    content: @Composable (originOf: () -> TransformOrigin) -> Unit,
+) {
+    if (anchor == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content { TransformOrigin.Center } }
+        return
+    }
+    val origin = remember { arrayOf(TransformOrigin.Center) }
+    Layout(content = { content { origin[0] } }, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
+        val menu = measurables.first().measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        val margin = 60.ap.roundToPx()
+        val gap = 24.ap.roundToPx()
+        val right = anchor.right + gap + menu.width <= w - margin
+        val left = anchor.left - gap - menu.width >= margin
+        val x: Int
+        val y: Int
+        if (anchor.height > 140.ap.toPx() && (right || left)) {
+            x = if (right) (anchor.right + gap).roundToInt() else (anchor.left - gap - menu.width).roundToInt()
+            y = anchor.top.roundToInt().coerceIn(margin, max(margin, h - margin - menu.height))
+            origin[0] = TransformOrigin(if (right) 0f else 1f, ((anchor.center.y - y) / menu.height).coerceIn(0f, 1f))
+        } else {
+            val above = anchor.center.y > h / 2f
+            x = anchor.left.roundToInt().coerceIn(margin, max(margin, w - margin - menu.width))
+            y =
+                (if (above) anchor.top - gap - menu.height else anchor.bottom + gap)
+                    .roundToInt()
+                    .coerceIn(margin, max(margin, h - margin - menu.height))
+            origin[0] = TransformOrigin(((anchor.center.x - x) / menu.width).coerceIn(0f, 1f), if (above) 1f else 0f)
+        }
+        layout(w, h) { menu.place(x, y) }
+    }
+}
+
+/** Glassfin: the context menu's panel and rows (also shown inside other dialogs). */
 @Composable
 fun DialogPopupContent(
     title: String,
@@ -273,60 +322,45 @@ fun DialogPopupContent(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     dismissOnClick: Boolean = true,
+    originOf: () -> TransformOrigin = { TransformOrigin.Center },
 ) {
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    val focusRequesters = remember(dialogItems.size) { List(dialogItems.size) { FocusRequester() } }
+    val firstSelected = remember(dialogItems) { dialogItems.indexOfFirst { it is DialogItem && it.selected } }
+    LaunchedEffect(Unit) {
+        val first = firstSelected.takeIf { it >= 0 } ?: dialogItems.indexOfFirst { it is DialogItem }
+        focusRequesters.getOrNull(first)?.tryRequestFocus()
+    }
+    GlassMenuPanel(
+        title = title.ifBlank { null },
+        originOf = originOf,
         modifier = modifier,
+        listState = rememberLazyListState(initialFirstVisibleItemIndex = firstSelected.coerceAtLeast(0)),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        val scope = rememberCoroutineScope()
-        val listState = rememberLazyListState()
-        val focusRequesters = remember { List(dialogItems.size) { FocusRequester() } }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier,
-        ) {
-            itemsIndexed(dialogItems) { index, item ->
-                when (item) {
-                    is DialogItemDivider -> {
-                        HorizontalDivider(Modifier.height(16.dp))
-                    }
+        itemsIndexed(dialogItems) { index, item ->
+            when (item) {
+                is DialogItemDivider -> {
+                    GlassMenuSeparator()
+                }
 
-                    is DialogItem -> {
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val focused by interactionSource.collectIsFocusedAsState()
-                        ListItem(
-                            selected = item.selected,
-                            enabled = !waiting && item.enabled,
-                            onClick = {
-                                if (dismissOnClick || item.dismissOnClick) {
-                                    onDismissRequest.invoke()
-                                }
-                                item.onClick.invoke()
-                            },
-                            headlineContent = item.headlineContent,
-                            overlineContent = item.overlineContent,
-                            supportingContent = item.supportingContent,
-                            leadingContent = item.leadingContent,
-                            trailingContent = item.trailingContent,
-                            interactionSource = interactionSource,
-                            modifier =
-                                Modifier
-                                    .focusRequester(focusRequesters[index])
-                                    .lazyListWrapScrolling(
-                                        listState,
-                                        focused,
-                                        index == 0,
-                                        index == dialogItems.lastIndex,
-                                        focusRequesters[0],
-                                        focusRequesters[dialogItems.lastIndex],
-                                    ),
-                        )
-                    }
+                is DialogItem -> {
+                    // Rows stay focusable while waiting (tvOS focuses the first row at once); only
+                    // the click is held back, so the long press that opened the menu can't pick one.
+                    GlassMenuSlotRow(
+                        enabled = item.enabled,
+                        onClick = {
+                            if (waiting) return@GlassMenuSlotRow
+                            if (dismissOnClick || item.dismissOnClick) {
+                                onDismissRequest.invoke()
+                            }
+                            item.onClick.invoke()
+                        },
+                        headline = item.headlineContent,
+                        overline = item.overlineContent,
+                        supporting = item.supportingContent,
+                        leading = item.leadingContent,
+                        trailing = item.trailingContent,
+                        focusRequester = focusRequesters[index],
+                    )
                 }
             }
         }
@@ -378,35 +412,34 @@ fun ScrollableDialog(
                 usePlatformDefaultWidth = false,
             ),
     ) {
-        LazyColumn(
-            state = columnState,
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(itemSpacing),
-            content = content,
-            modifier =
-                Modifier
-                    .width(width)
-                    .heightIn(max = maxHeight)
-                    .focusable()
-                    .shadow(elevation = 8.dp, shape = RoundedCornerShape(8.dp))
-                    .background(
-                        MaterialTheme.colorScheme.surfaceColorAtElevation(3.dp),
-                        shape = RoundedCornerShape(8.dp),
-                    ).onKeyEvent {
-                        if (it.type == KeyEventType.KeyUp) {
+        ProvideGlassFrost {
+            LazyColumn(
+                state = columnState,
+                contentPadding = PaddingValues(24.dp),
+                verticalArrangement = Arrangement.spacedBy(itemSpacing),
+                content = content,
+                modifier =
+                    Modifier
+                        .width(width)
+                        .heightIn(max = maxHeight)
+                        .focusable()
+                        .glassPanel(36)
+                        .onKeyEvent {
+                            if (it.type == KeyEventType.KeyUp) {
+                                return@onKeyEvent false
+                            }
+                            if (it.key == Key.DirectionDown) {
+                                scroll(false)
+                                return@onKeyEvent true
+                            }
+                            if (it.key == Key.DirectionUp) {
+                                scroll(true)
+                                return@onKeyEvent true
+                            }
                             return@onKeyEvent false
-                        }
-                        if (it.key == Key.DirectionDown) {
-                            scroll(false)
-                            return@onKeyEvent true
-                        }
-                        if (it.key == Key.DirectionUp) {
-                            scroll(true)
-                            return@onKeyEvent true
-                        }
-                        return@onKeyEvent false
-                    },
-        )
+                        },
+            )
+        }
     }
 }
 
@@ -424,22 +457,21 @@ fun BasicDialog(
         onDismissRequest = onDismissRequest,
         properties = properties,
     ) {
-        Box(
-            modifier =
-                Modifier
-                    .shadow(elevation = elevation, shape = RoundedCornerShape(8.dp))
-                    .background(
-                        MaterialTheme.colorScheme.surfaceColorAtElevation(elevation),
-                        shape = RoundedCornerShape(8.dp),
-                    ),
-        ) {
-            content()
+        // Glassfin: the menu's dark glass panel, a little less round for larger sheets.
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        LaunchedEffect(window) { window?.setDimAmount(0.3f) }
+        ProvideGlassFrost {
+            Box(modifier = Modifier.glassPanel(36).padding(8.dp)) {
+                content()
+            }
         }
     }
 }
 
 /**
  * Shows a confirmation dialog
+ *
+ * Glassfin: a tvOS alert, Confirm first and focused.
  */
 @Composable
 fun ConfirmDialog(
@@ -449,16 +481,19 @@ fun ConfirmDialog(
     onConfirm: () -> Unit,
     properties: DialogProperties = DialogProperties(),
     elevation: Dp = 1.dp,
-    bodyColor: Color = MaterialTheme.colorScheme.onSurface,
+    bodyColor: Color = Color.White.copy(alpha = 0.7f),
     @StringRes cancelStringRes: Int = R.string.cancel,
     @StringRes confirmStringRes: Int = R.string.confirm,
-) = BasicDialog(
+) = GlassAlert(
     onDismissRequest = onCancel,
-    properties = properties,
-    elevation = elevation,
-    content = {
-        ConfirmDialogContent(title, body, onCancel, onConfirm, Modifier, bodyColor, cancelStringRes, confirmStringRes)
-    },
+    title = title,
+    message = body,
+    messageColor = bodyColor,
+    buttons =
+        listOf(
+            GlassAlertButton(stringResource(confirmStringRes), onConfirm),
+            GlassAlertButton(stringResource(cancelStringRes), onCancel),
+        ),
 )
 
 /**
@@ -471,126 +506,39 @@ fun ConfirmDialogContent(
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
-    bodyColor: Color = MaterialTheme.colorScheme.onSurface,
+    bodyColor: Color = Color.White.copy(alpha = 0.7f),
     @StringRes cancelStringRes: Int = R.string.cancel,
     @StringRes confirmStringRes: Int = R.string.confirm,
-) {
-    LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(16.dp),
-        modifier = modifier,
-    ) {
-        item {
-            Text(
-                text = title,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.titleLarge,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillParentMaxWidth(),
-            )
-        }
-        body?.let {
-            item {
-                Text(
-                    text = body,
-                    color = bodyColor,
-                )
-            }
-        }
+) = GlassAlertContent(
+    title = title,
+    message = body,
+    messageColor = bodyColor,
+    buttons =
+        listOf(
+            GlassAlertButton(stringResource(confirmStringRes), onConfirm),
+            GlassAlertButton(stringResource(cancelStringRes), onCancel),
+        ),
+    modifier = modifier,
+)
 
-        item {
-            Row(
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                TextButton(
-                    stringRes = cancelStringRes,
-                    onClick = onCancel,
-                )
-                TextButton(
-                    stringRes = confirmStringRes,
-                    onClick = onConfirm,
-                )
-            }
-        }
-    }
-}
-
+/** Glassfin: tvOS's delete alert, the item's name as the message and Delete in red. */
 @Composable
 fun ConfirmDeleteDialog(
     itemTitle: String,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
     elevation: Dp = 3.dp,
-) {
-    BasicDialog(
-        onDismissRequest = onCancel,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        elevation = elevation,
-    ) {
-        LazyColumn(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(16.dp),
-            modifier = Modifier.wrapContentWidth(),
-        ) {
-            item {
-                Text(
-                    text = stringResource(R.string.delete_item),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            item {
-                Text(
-                    text = itemTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    modifier =
-                        Modifier
-                            .padding(bottom = 8.dp),
-                )
-            }
-
-            item {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(32.dp),
-                    modifier = Modifier,
-                ) {
-                    Button(
-                        onClick = onCancel,
-                        modifier = Modifier.width(72.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.cancel),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Button(
-                        onClick = onConfirm,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = null,
-                                tint = Color.Red.copy(alpha = .8f),
-                                modifier = Modifier,
-                            )
-                            Text(
-                                text = stringResource(R.string.confirm),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
+) = GlassAlert(
+    onDismissRequest = onCancel,
+    title = stringResource(R.string.delete_item),
+    message = itemTitle,
+    initialFocus = 1,
+    buttons =
+        listOf(
+            GlassAlertButton(stringResource(R.string.delete), onConfirm, destructive = true),
+            GlassAlertButton(stringResource(R.string.cancel), onCancel),
+        ),
+)
 
 fun chooseVersionParams(
     resources: Resources,

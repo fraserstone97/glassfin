@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
-import com.github.damontecres.wholphin.data.model.HomeRowConfig
 import com.github.damontecres.wholphin.data.model.ServerUserConfig
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.services.BackdropService
@@ -371,10 +370,3 @@ data class HomeState(
     }
 }
 
-/**
- * Whether a row is a "is watching" type
- */
-private fun isWatchingRow(row: HomeRowConfig) =
-    row is HomeRowConfig.ContinueWatching ||
-        row is HomeRowConfig.NextUp ||
-        row is HomeRowConfig.ContinueWatchingCombined

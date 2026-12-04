@@ -63,6 +63,10 @@ message PlaybackOverrides{
   HdrOverrideMode dovi_profile_8_override = 12;
   HdrOverrideMode hdr10_override = 13;
   HdrOverrideMode hdr10_plus_override = 14;
+  // Glassfin: false (the default) mixes surround to stereo in the app, true leaves it to the server
+  bool server_stereo_mix = 15;
+  // Glassfin: true turns "Enhance Dialogue" off, so the app's stereo mix is a plain downmix
+  bool plain_stereo_mix = 16;
 }
 
 message PlaybackPreferences {

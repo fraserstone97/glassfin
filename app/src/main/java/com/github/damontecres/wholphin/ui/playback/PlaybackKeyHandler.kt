@@ -35,6 +35,8 @@ class PlaybackKeyHandler(
     private val dpadSeekMode: DpadSeekMode,
     private val onSeekToNext: () -> Unit,
     private val onPSeekToPrevious: () -> Unit,
+    /** Left with the controls hidden skipped back from this position (ms). */
+    private val onSkipBack: (Long) -> Unit = {},
 ) {
     private var leftHandledByRepeat = false
     private var rightHandledByRepeat = false
@@ -54,7 +56,9 @@ class PlaybackKeyHandler(
         if (isDirectionalDpad(it) || isEnterKey(it) || isControllerMedia(it)) {
             if (!controllerViewState.controlsVisible) {
                 if (skipWithLeftRight && isSkipBack(it)) {
+                    val from = player.currentPosition
                     seekBy(-seekBack)
+                    onSkipBack(from)
                 } else if (skipWithLeftRight && isSkipForward(it)) {
                     seekBy(seekForward)
                 } else if (isEnterKey(it) && isDpadSeekVisible()) {
@@ -67,6 +71,10 @@ class PlaybackKeyHandler(
                         skipBackOnResume?.let {
                             player.seekBack(it)
                         }
+                    } else {
+                        // Glassfin: as on Apple TV, pausing brings up the scrubber, with focus on
+                        // Play so the next click plays again
+                        controllerViewState.showControls()
                     }
                 } else {
                     controllerViewState.showControls()

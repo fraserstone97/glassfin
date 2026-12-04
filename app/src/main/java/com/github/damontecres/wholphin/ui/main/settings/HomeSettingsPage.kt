@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import com.github.damontecres.wholphin.ui.glass.glassPanel
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,8 +29,6 @@ import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.surfaceColorAtElevation
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.HomeRowConfig
 import com.github.damontecres.wholphin.data.model.HomeRowViewOptions
@@ -39,19 +39,16 @@ import com.github.damontecres.wholphin.ui.components.ConfirmDialog
 import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.detail.possibleFavoriteTypes
 import com.github.damontecres.wholphin.ui.launchIO
-import com.github.damontecres.wholphin.ui.main.HomePageContent
 import com.github.damontecres.wholphin.ui.main.settings.HomeSettingsDestination.ChooseRowType
 import com.github.damontecres.wholphin.ui.main.settings.HomeSettingsDestination.RowSettings
 import com.github.damontecres.wholphin.ui.rememberPosition
 import com.github.damontecres.wholphin.ui.search.SearchForDialog
 import com.github.damontecres.wholphin.util.ExceptionHandler
-import com.github.damontecres.wholphin.util.HomeRowLoadingState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.BaseItemKind
-import timber.log.Timber
 
-val settingsWidth = 360.dp
+val settingsWidth = 440.dp
 
 @Composable
 fun HomeSettingsPage(
@@ -60,7 +57,6 @@ fun HomeSettingsPage(
     viewModel: HomeSettingsViewModel = hiltViewModel(),
 ) {
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
     val backStack = rememberNavBackStack(HomeSettingsDestination.RowList)
     var showConfirmDialog by remember { mutableStateOf<ShowConfirm?>(null) }
     var searchForDialog by remember { mutableStateOf<BaseItemKind?>(null) }
@@ -85,7 +81,7 @@ fun HomeSettingsPage(
             }
             func.invoke().join()
             if (scrollToBottom) {
-                listState.animateScrollToItem(state.rows.lastIndex)
+                position = RowColumn(state.rows.lastIndex, 0)
             }
         }
     }
@@ -96,14 +92,18 @@ fun HomeSettingsPage(
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier,
+        modifier = modifier.background(com.github.damontecres.wholphin.ui.glass.GlassColors.Background),
     ) {
+        // Glassfin: the editor sits on a dark glass panel floating at the left, as tvOS's side
+        // panels do; the live preview of Home fills the rest.
         Box(
             modifier =
                 Modifier
+                    .padding(start = 20.dp, top = 20.dp, bottom = 20.dp)
                     .width(settingsWidth)
                     .fillMaxHeight()
-                    .background(color = MaterialTheme.colorScheme.surface),
+                    .glassPanel(40)
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
         ) {
             NavDisplay(
                 backStack = backStack,
@@ -113,14 +113,10 @@ fun HomeSettingsPage(
                         rememberSaveableStateHolderNavEntryDecorator(),
                         rememberViewModelStoreNavEntryDecorator(),
                     ),
-                modifier = Modifier.background(MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp)),
                 entryProvider = { key ->
                     val dest = key as HomeSettingsDestination
                     NavEntry(dest, contentKey = key.toString()) {
-                        val destModifier =
-                            Modifier
-                                .fillMaxSize()
-                                .padding(8.dp)
+                        val destModifier = Modifier.fillMaxSize()
                         when (dest) {
                             HomeSettingsDestination.RowList -> {
                                 HomeSettingsRowList(
@@ -132,18 +128,8 @@ fun HomeSettingsPage(
                                     onClickDelete = viewModel::deleteRow,
                                     onClick = { index, row ->
                                         backStack.add(RowSettings(row.id))
-                                        scope.launch(ExceptionHandler()) {
-                                            Timber.v("Scroll to $index")
-                                            listState.animateScrollToItem(index)
-                                            // Update backdrop to first item in the row
-                                            (state.rowData.getOrNull(index) as? HomeRowLoadingState.Success)
-                                                ?.items
-                                                ?.firstOrNull()
-                                                ?.let {
-                                                    viewModel.updateBackdrop(it)
-                                                }
-                                            position = RowColumn(index, 0)
-                                        }
+                                        // The preview scrolls to the row being edited.
+                                        position = RowColumn(index, 0)
                                     },
                                     onClickSourceSettings = { backStack.add(HomeSettingsDestination.SourceSettings) },
                                     modifier = destModifier,
@@ -347,26 +333,32 @@ fun HomeSettingsPage(
                 },
             )
         }
-        HomePageContent(
-            loadingState = state.loading,
-            homeRows = state.rowData,
-            position = position,
-            onFocusPosition = { position = it },
-            onClickItem = { _, _ -> },
-            onLongClickItem = { _, _ -> },
-            onClickPlay = { _, _ -> },
-            showClock = false,
-            onUpdateBackdrop = viewModel::updateBackdrop,
-            listState = listState,
-            takeFocus = false,
-            showEmptyRows = true,
-            showLogo = preferences.appPreferences.interfacePreferences.showLogos,
-            showViewMore = false,
+        // The real Glassfin Home as the preview. It never takes focus; it scrolls to the row
+        // being edited.
+        Box(
             modifier =
                 Modifier
                     .fillMaxHeight()
-                    .weight(1f),
-        )
+                    .weight(1f)
+                    .focusProperties { canFocus = false }
+                    .focusProperties { onEnter = { cancelFocusChange() } }
+                    .focusGroup(),
+        ) {
+            com.github.damontecres.wholphin.ui.glass.home.GlassHomeContent(
+                homeRows = state.rowData,
+                slides = null,
+                position = RowColumn(-1, 0),
+                onFocusPosition = {},
+                onClickItem = { _, _ -> },
+                onLongClickItem = { _, _ -> },
+                onHeroPlay = {},
+                onHeroOpen = {},
+                onHeroFavorite = {},
+                onScrolledChange = {},
+                previewRow = position.row,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
     showConfirmDialog?.let { (body, onConfirm) ->
         ConfirmDialog(
