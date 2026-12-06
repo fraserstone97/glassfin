@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,11 +20,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -35,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +51,7 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import com.github.damontecres.wholphin.ui.findActivity
@@ -61,6 +60,9 @@ import com.github.damontecres.wholphin.ui.glass.GlassFrost
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -128,6 +130,12 @@ class GlassChrome(
 ) {
     var scrolled by mutableStateOf(false)
     var open: () -> Unit = {}
+
+    /** Selects the pill (Up from the top of a page); false while the page is scrolled and it's hidden. */
+    var selectPill: () -> Boolean = { false }
+
+    /** Set by a page with a tab bar: focuses its selected tab (Right from the pill, level with it). */
+    var focusTabs: (() -> Boolean)? = null
 }
 
 val LocalGlassChrome = staticCompositionLocalOf { GlassChrome() }
@@ -172,8 +180,10 @@ fun isTopLevel(
 
 /**
  * tvOS 26 TV app navigation: a sidebar instead of a top tab bar. Collapsed, it's a small glass
- * pill at the top left naming the section (hidden while the page is scrolled). Back on a top
- * level page, or moving left off the page's leftmost item, opens it: the pill grows into a
+ * pill at the top left: the sidebar symbol and the page's name (hidden while the page is
+ * scrolled). Up from the top of a page selects the pill, and OK or Left there opens the sidebar;
+ * so do Back on a top level page and moving left off the page's leftmost item. Down from the pill
+ * goes back to the page, and Right to the page's tab bar if it has one. The pill grows into a
  * dark glass panel (on Apple's c 25 / k 185 spring) listing Search, Home, the libraries and
  * Settings, with the profile and time at the top.
  */
@@ -216,6 +226,21 @@ fun GlassNavShell(
     val contentFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val selectedFocus = remember { FocusRequester() }
+    // The pill takes focus only when Up asks it to, so it never takes a page's first focus.
+    val pillFocus = remember { FocusRequester() }
+    var pillFocusable by remember { mutableStateOf(false) }
+    chrome.selectPill = {
+        if (open || chrome.scrolled) {
+            false
+        } else {
+            pillFocusable = true
+            scope.launch {
+                androidx.compose.runtime.withFrameNanos { }
+                pillFocus.tryRequestFocus()
+            }
+            true
+        }
+    }
     chrome.open = { open = true }
     // A new page starts unscrolled; the page itself reports otherwise.
     LaunchedEffect(destination) { chrome.scrolled = false }
@@ -329,17 +354,29 @@ fun GlassNavShell(
                         }.focusRequester(contentFocus)
                         // Left with nothing further left on the page opens the sidebar, as the
                         // TV app does from a shelf's first tile, but only on a fresh press:
-                        // holding Left to run back along a row stops at the first tile. Up at
-                        // the top of a page doesn't open it (it opened too easily); Back
-                        // does, as on tvOS.
+                        // holding Left to run back along a row stops at the first tile. Up with
+                        // nothing above selects the pill (opening straight away on Up was too
+                        // easy); OK there opens it, and so does Back, as on tvOS.
                         .onKeyEvent { ev ->
-                            if (!open && ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                if (!focusManager.moveFocus(FocusDirection.Left) && ev.nativeKeyEvent.repeatCount == 0) {
-                                    open = true
+                            if (open || ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                            when (ev.key) {
+                                Key.DirectionLeft -> {
+                                    if (!focusManager.moveFocus(FocusDirection.Left) && ev.nativeKeyEvent.repeatCount == 0) {
+                                        open = true
+                                    }
+                                    true
                                 }
-                                true
-                            } else {
-                                false
+
+                                Key.DirectionUp -> {
+                                    if (!focusManager.moveFocus(FocusDirection.Up) && ev.nativeKeyEvent.repeatCount == 0) {
+                                        chrome.selectPill()
+                                    }
+                                    true
+                                }
+
+                                else -> {
+                                    false
+                                }
                             }
                         }.focusRestorer()
                         // A group of its own: focus properties set here would otherwise reach
@@ -380,6 +417,12 @@ fun GlassNavShell(
                 },
                 onClose = ::close,
                 onPageCopy = { pageCopy = it },
+                pillFocus = pillFocus,
+                pillFocusable = pillFocusable,
+                onPillFocusChange = { if (!it) pillFocusable = false },
+                onPillOpen = { open = true },
+                onPillDown = { contentFocus.tryRequestFocus() },
+                onPillRight = { chrome.focusTabs?.invoke() },
             )
         }
     }
@@ -420,9 +463,17 @@ private fun SidebarPanel(
     onSwitchUser: () -> Unit,
     onClose: () -> Unit,
     onPageCopy: (androidx.compose.ui.graphics.ImageBitmap?) -> Unit,
+    pillFocus: FocusRequester,
+    pillFocusable: Boolean,
+    onPillFocusChange: (Boolean) -> Unit,
+    onPillOpen: () -> Unit,
+    onPillDown: () -> Unit,
+    onPillRight: () -> Unit,
 ) {
     val pillAlpha by animateFloatAsState(if (scrolled && !open) 0f else 1f, tween(200), label = "pill")
-    val pillWidth = remember(current.label) { 140f + current.label.length * 15f }
+    // The pill's width in Apple px, as measured (an estimate for the first frame).
+    var pillMeasured by remember { mutableFloatStateOf(0f) }
+    val pillWidth = if (pillMeasured > 0f) pillMeasured else 88f + current.label.length * 15f
     // tvOS's sidebar is glass: the page shows through it, blurred. The page is copied as the
     // sidebar opens (its pill painted out of the copy) and frosted once; see GlassFrost.
     val activity = LocalContext.current.findActivity()
@@ -491,31 +542,77 @@ private fun SidebarPanel(
                     }
                 },
     ) {
-        // The collapsed pill's contents: ‹, the section's icon in a grey disc, its name.
-        Row(
+        // The collapsed pill's contents: the sidebar symbol in a grey disc, then the page's name.
+        // Selected (Up from the top of a page), it turns white like any tvOS button; OK or Left
+        // opens the sidebar, Down goes back to the page.
+        val pillState = remember { GlassFocusState() }
+        val pillCanFocus = pillFocusable && !open
+        val menuLabel = stringResource(R.string.glassfin_menu)
+        Box(
             modifier =
                 Modifier
-                    .offset(x = (PILL_X + 18).ap, y = PILL_Y.ap)
+                    .offset(x = PILL_X.ap, y = PILL_Y.ap)
                     .height(PILL_H.ap)
                     .graphicsLayer {
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                         alpha = (1f - progress() * 3f).coerceIn(0f, 1f) * pillAlpha
-                    },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.ap),
+                    }.onSizeChanged { pillMeasured = it.width / (density / 2f) }
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "$menuLabel, ${current.label}"
+                        onClick { onPillOpen(); true }
+                    }.glassPress(pillState, onPillOpen, null, pillCanFocus)
+                    .glassFocus(pillState, GlassMotion.BUTTON_IN_MS, GlassMotion.BUTTON_OUT_MS, onFocusChange = onPillFocusChange)
+                    .focusRequester(pillFocus)
+                    .focusProperties { canFocus = pillCanFocus }
+                    .focusable(pillCanFocus)
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.key) {
+                            Key.DirectionDown -> {
+                                onPillDown()
+                                true
+                            }
+
+                            Key.DirectionLeft -> {
+                                onPillOpen()
+                                true
+                            }
+
+                            Key.DirectionRight -> {
+                                onPillRight()
+                                true
+                            }
+
+                            Key.DirectionUp -> {
+                                true
+                            }
+
+                            else -> {
+                                false
+                            }
+                        }
+                    }.glassBody(pillState, GlassStyle.Clear, PILL_H / 2f),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            val chevron = rememberVectorPainter(Icons.Default.KeyboardArrowLeft)
-            Box(Modifier.size(26.ap).drawBehind { with(chevron) { draw(size, colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(GlassColors.LabelSecondary)) } })
-            Box(
-                modifier =
-                    Modifier
-                        .size(38.ap)
-                        .background(Color.White.copy(alpha = 0.2f), CircleShape),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.padding(start = 11.ap, end = 26.ap),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.ap),
             ) {
-                EntryIcon(current, GlassFocusState(), 22, rest = Color.White)
+                Box(
+                    Modifier.size(38.ap).drawBehind {
+                        drawCircle(lerpColor(Color.White.copy(alpha = 0.2f), Color.Black.copy(alpha = 0.08f), pillState.focus))
+                        drawSidebarSymbol(pillState.contentColor(rest = Color.White))
+                    },
+                )
+                BasicText(
+                    text = current.label,
+                    style = GlassType.Caption1.bold,
+                    maxLines = 1,
+                    color = { pillState.contentColor(rest = GlassColors.Label) },
+                )
             }
-            Text(current.label, style = GlassType.Caption1.bold, color = GlassColors.Label, maxLines = 1)
         }
 
         // The open panel's contents.
@@ -588,6 +685,22 @@ private fun SidebarPanel(
             )
         }
     }
+}
+
+/** SF Symbols' sidebar.left, drawn: a rounded window with a shaded column on its left. */
+private fun DrawScope.drawSidebarSymbol(color: Color) {
+    val px = density / 2f
+    val w = 22f * px
+    val h = 17f * px
+    val line = 2.2f * px
+    val col = 8f * px
+    val tl = Offset((size.width - w) / 2f, (size.height - h) / 2f)
+    val r = CornerRadius(4.5f * px)
+    clipRect(tl.x, tl.y, tl.x + col, tl.y + h) {
+        drawRoundRect(color, tl, Size(w, h), r, alpha = 0.45f)
+    }
+    drawRoundRect(color, tl, Size(w, h), r, style = Stroke(line))
+    drawLine(color, Offset(tl.x + col, tl.y), Offset(tl.x + col, tl.y + h), line)
 }
 
 private fun lerp(

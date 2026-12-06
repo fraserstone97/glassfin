@@ -241,6 +241,14 @@ private fun GlassTabbedLayout(
     val chrome = com.github.damontecres.wholphin.ui.glass.nav.LocalGlassChrome.current
     // A new tab starts at its top.
     androidx.compose.runtime.LaunchedEffect(selected) { chrome.scrolled = false }
+    // The sidebar pill sits level with the bar: Right from it comes to the selected tab.
+    val currentSelected by androidx.compose.runtime.rememberUpdatedState(selected)
+    val currentRequesters by androidx.compose.runtime.rememberUpdatedState(focusRequesters)
+    androidx.compose.runtime.DisposableEffect(chrome) {
+        val focusTabs = { runCatching { currentRequesters[currentSelected].requestFocus() }.getOrDefault(false) }
+        chrome.focusTabs = focusTabs
+        onDispose { if (chrome.focusTabs === focusTabs) chrome.focusTabs = null }
+    }
     Box(modifier = modifier.fillMaxSize()) {
         CompositionLocalProvider(
             LocalGlassTopInset provides TAB_BAR_CONTENT_TOP.ap,

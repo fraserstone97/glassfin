@@ -537,6 +537,8 @@ fun GlassSearchPage(
                     runCatching { resultsFocus.requestFocus() }.getOrDefault(false)
                 }
             },
+            // Up from the keyboard's top row selects the sidebar pill, as from any page's top.
+            onUpEdge = { chrome.selectPill() },
             focusRequester = keyboardFocus,
             state = keyboard,
             modifier =
