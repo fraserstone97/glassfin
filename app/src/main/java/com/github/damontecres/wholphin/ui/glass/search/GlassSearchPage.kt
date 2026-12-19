@@ -3,16 +3,21 @@ package com.github.damontecres.wholphin.ui.glass.search
 import androidx.compose.ui.graphics.CompositingStrategy
 import com.github.damontecres.wholphin.ui.glass.bakedShade
 import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -61,12 +66,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -77,16 +84,25 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import coil3.compose.asPainter
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
-import com.github.damontecres.wholphin.ui.components.ConfirmDialog
 import com.github.damontecres.wholphin.ui.components.VoiceInputState
 import com.github.damontecres.wholphin.ui.components.rememberContextMenu
 import com.github.damontecres.wholphin.ui.glass.CategoryTile
+import com.github.damontecres.wholphin.ui.glass.GlassAlert
+import com.github.damontecres.wholphin.ui.glass.GlassAlertButton
+import com.github.damontecres.wholphin.ui.glass.GlassButton
 import com.github.damontecres.wholphin.ui.glass.GlassColors
+import com.github.damontecres.wholphin.ui.glass.GlassDebug
 import com.github.damontecres.wholphin.ui.glass.GlassImage
 import com.github.damontecres.wholphin.ui.glass.GlassLayout
 import com.github.damontecres.wholphin.ui.glass.GlassMotion
@@ -114,9 +130,14 @@ import com.github.damontecres.wholphin.ui.search.SearchResult
 import com.github.damontecres.wholphin.ui.search.SearchViewModel
 import com.github.damontecres.wholphin.ui.tryRequestFocus
 import com.github.damontecres.wholphin.util.SearchRelevance
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jellyfin.sdk.model.api.BaseItemKind
 import kotlin.math.roundToInt
@@ -163,6 +184,8 @@ private class SearchSection(
 fun GlassSearchPage(
     initialQuery: String,
     userPreferences: UserPreferences,
+    /** Start listening on arrival, once (not again when coming back from a result). */
+    listen: Boolean = false,
     modifier: Modifier = Modifier,
     viewModel: SearchViewModel = hiltViewModel(),
     browseModel: SearchBrowseViewModel = hiltViewModel(),
@@ -265,6 +288,28 @@ fun GlassSearchPage(
         }
     }
     LifecycleResumeEffect(Unit) { onPauseOrDispose { voice.stopListening() } }
+    var listenPending by rememberSaveable { mutableStateOf(listen) }
+    LaunchedEffect(Unit) {
+        if (listenPending) {
+            listenPending = false
+            dictate()
+        }
+    }
+    // The mic again while this page is open (Glass Home hands it over): put the sidebar away
+    // and listen, once Glassfin is back in front.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(Unit) {
+        voice.listenRequests.drop(1).collect {
+            lifecycle.withResumed { }
+            chrome.close()
+            if (!voice.isAvailable) return@collect
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                voice.startListening()
+            } else {
+                permission.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
 
     // ---- Focus, slide and scroll.
     val keyboardFocus = remember { FocusRequester() }
@@ -285,16 +330,18 @@ fun GlassSearchPage(
         viewModel.navigationManager.navigateTo(item.destination())
     }
 
-    // Behind the results, as on tvOS: the focused title's art, soft and dim.
+    // Behind the results, as on tvOS: the focused title's art, soft and dim. Only Ambient reads
+    // this, so a move along the results changes the art alone and leaves the page as it is.
+    // Ambient waits for focus to rest, so the first result's art isn't shown for every letter typed.
     var ambient by remember { mutableStateOf<BaseItem?>(null) }
     LaunchedEffect(shown, trimmed) {
         if (trimmed.isEmpty()) {
             ambient = null
         } else if (!inResults) {
-            delay(400)
             ambient = shown.firstOrNull()?.items?.firstOrNull()
         }
     }
+    val hold = remember { DirectionHold() }
 
     var confirmClear by remember { mutableStateOf(false) }
 
@@ -306,8 +353,16 @@ fun GlassSearchPage(
                         add(
                             SearchSection("recent", SHELF_HEAD + LockupShape.Poster.h / 2) { mod ->
                                 Column(mod) {
+                                    // A shelf header's spacing, so a focused poster growing upwards stays
+                                    // clear of it.
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(start = GlassLayout.SAFE_X.ap, end = GlassLayout.SAFE_X.ap),
+                                        modifier =
+                                            Modifier.fillMaxWidth().padding(
+                                                start = GlassLayout.SAFE_X.ap,
+                                                end = GlassLayout.SAFE_X.ap,
+                                                top = GlassLayout.SHELF_HEADER_TOP.ap,
+                                                bottom = GlassLayout.SHELF_HEADER_BOTTOM.ap,
+                                            ),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text("Recently Searched", style = GlassType.Callout.bold, color = GlassColors.LabelSecondary, modifier = Modifier.weight(1f))
@@ -427,6 +482,7 @@ fun GlassSearchPage(
                 .background(GlassColors.Background)
                 .onPreviewKeyEvent { ev ->
                     val code = ev.key.nativeKeyCode
+                    if (code in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) hold.onKey(ev.type == KeyEventType.KeyDown)
                     if (code == KeyEvent.KEYCODE_SEARCH || code == KeyEvent.KEYCODE_VOICE_ASSIST) {
                         if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.repeatCount == 0) dictate()
                         true
@@ -435,7 +491,10 @@ fun GlassSearchPage(
                     }
                 },
     ) {
-        Ambient(ambient, imageUrlService.let { svc -> { item: BaseItem -> svc.glassUrl(item, TileArt.Backdrop, 480, 270) } })
+        Ambient(
+            target = { ambient?.let { imageUrlService.glassUrl(it, TileArt.Backdrop, 480, 270) } },
+            held = hold::held,
+        )
 
         // The results column: beside the keyboard, sliding over it when focus moves in.
         Box(
@@ -494,7 +553,7 @@ fun GlassSearchPage(
                         }
                     }
                 }
-                if (nothing) NoResults(trimmed)
+                if (nothing) NoResults(trimmed, slide = { slide.value })
                 Spacer(Modifier.height(GlassLayout.SAFE_Y.ap))
             }
         }
@@ -563,15 +622,23 @@ fun GlassSearchPage(
 
     contextMenu.Compose()
     if (confirmClear) {
-        ConfirmDialog(
-            title = "Clear searches?",
-            body = "This will remove search history from this device.",
-            onCancel = { confirmClear = false },
-            onConfirm = {
-                confirmClear = false
-                browseModel.clearRecent()
-                keyboardFocus.tryRequestFocus()
-            },
+        GlassAlert(
+            onDismissRequest = { confirmClear = false },
+            title = "Clear Search History?",
+            message = "This will remove search history from this device.",
+            buttons =
+                listOf(
+                    GlassAlertButton(
+                        "Clear",
+                        onClick = {
+                            confirmClear = false
+                            browseModel.clearRecent()
+                            keyboardFocus.tryRequestFocus()
+                        },
+                        destructive = true,
+                    ),
+                    GlassAlertButton("Cancel", onClick = { confirmClear = false }),
+                ),
         )
     }
 }
@@ -708,11 +775,26 @@ private fun SearchEpisodeTile(
     }
 }
 
-/** "No Results" and Apple's line, under the field, with nothing else. */
+/**
+ * "No Results" and Apple's line, under the field. When Glass Home is on the TV, one button hands
+ * the words to its Search, which looks across every app, so a title that isn't in the library
+ * still leads somewhere.
+ */
 @Composable
-private fun NoResults(q: String) {
+private fun NoResults(
+    q: String,
+    slide: () -> Float,
+) {
+    val context = LocalContext.current
+    val u = LocalDensity.current.density / 2f
+    val searchAll = remember(context) { isEnabled(context, GLASS_HOME) }
     Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 120.ap, end = KEYS_W.ap),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 120.ap, end = KEYS_W.ap)
+                // Centred beside the keyboard, and on the screen once the keyboard has slid away.
+                .graphicsLayer { translationX = slide() * KEYS_W / 2f * u },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("No Results", style = GlassType.Title3.bold, color = GlassColors.Label)
@@ -722,8 +804,52 @@ private fun NoResults(q: String) {
             color = GlassColors.LabelSecondary,
             modifier = Modifier.padding(top = 16.ap),
         )
+        if (searchAll) {
+            GlassButton(
+                text = "Search All Apps for “$q”",
+                onClick = { searchAllApps(context, q) },
+                modifier = Modifier.padding(top = 48.ap),
+            )
+        }
     }
 }
+
+private const val GLASS_HOME = "app.glasshome.launcher"
+
+/**
+ * Opens Glass Home's Search with [q] already searched and focus on its results; Back comes back
+ * here. It must be ACTION_SEARCH: Glass Home takes any other action as the mic and would hand
+ * straight back to this page.
+ */
+private fun searchAllApps(
+    context: Context,
+    q: String,
+) {
+    val intent =
+        Intent(Intent.ACTION_SEARCH)
+            .setComponent(ComponentName(GLASS_HOME, "$GLASS_HOME.SearchActivity"))
+            .putExtra("q", q)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }
+}
+
+/** Whether [pkg] is installed and enabled (it must be listed in the manifest's <queries>). */
+private fun isEnabled(
+    context: Context,
+    pkg: String,
+): Boolean =
+    try {
+        val info =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getApplicationInfo(pkg, 0)
+            }
+        info.enabled
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    }
 
 /** "Press [mic] to dictate": the mic in a small grey disc, in the hint's grey. */
 @Composable
@@ -762,32 +888,115 @@ private fun Wave(level: Float) {
     }
 }
 
-/** The focused result's art behind the page: small, so soft, and dimmed. */
+/**
+ * Whether a direction is held down on the remote, from the page's own key events: from a press
+ * (and each repeat) until its release. If the release is never seen (focus left the page with the
+ * key down), it stops counting a second after the last press or repeat.
+ */
+private class DirectionHold {
+    private var lastDownAt = 0L
+
+    fun onKey(down: Boolean) {
+        lastDownAt = if (down) SystemClock.uptimeMillis() else 0L
+    }
+
+    fun held(): Boolean = lastDownAt != 0L && SystemClock.uptimeMillis() - lastDownAt < 1000
+}
+
+/** How long focus rests on a result before its art comes up behind the page. */
+private const val AMBIENT_REST_MS = 350L
+private const val AMBIENT_FADE_MS = 300
+
+/** How strongly the art shows through, before the shade. */
+private const val AMBIENT_ALPHA = 0.3f
+
+/**
+ * The focused result's art behind the page: small, so soft, and dimmed.
+ *
+ * It changes only once focus has rested and no direction is held, so a run along a shelf brings
+ * up one picture at the end rather than one per tile. The new picture is fetched first and
+ * crossfades in once it is ready, so the art never fades to nothing while a picture loads.
+ *
+ * Two slots, each a single picture, faded by drawing them less opaque (no offscreen pass), under
+ * one baked shade drawn once. A fade always runs to the end before the next one starts.
+ */
 @Composable
 private fun Ambient(
-    item: BaseItem?,
-    url: (BaseItem) -> String?,
+    target: () -> String?,
+    held: () -> Boolean,
 ) {
-    val target = item?.let(url)
-    Crossfade(targetState = target, animationSpec = tween(300), label = "ambient") { u ->
-        if (u != null) {
-            Box(Modifier.fillMaxSize()) {
-                GlassImage(
-                    u,
-                    // Per-draw alpha: a faded layer would go through a full-screen offscreen pass.
-                    modifier =
-                        Modifier.fillMaxSize().graphicsLayer {
-                            compositingStrategy = CompositingStrategy.ModulateAlpha
-                            alpha = 0.3f
-                        },
-                    fadeMs = 0,
-                )
-                Box(
-                    Modifier.fillMaxSize().bakedShade("search-ambient") {
-                        drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.65f), 0.45f to Color.Black.copy(alpha = 0.35f), 1f to Color.Black.copy(alpha = 0.8f)))
-                    },
-                )
-            }
+    if (GlassDebug.skip("searchart")) return
+    val context = LocalContext.current
+    val currentTarget by rememberUpdatedState(target)
+    val currentHeld by rememberUpdatedState(held)
+    var current by remember { mutableStateOf<Painter?>(null) }
+    var previous by remember { mutableStateOf<Painter?>(null) }
+    val fade = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        var shown: String? = null
+        var fading: Job? = null
+        snapshotFlow { currentTarget() }.distinctUntilChanged().collectLatest { url ->
+            if (url == shown) return@collectLatest
+            delay(AMBIENT_REST_MS)
+            while (currentHeld()) delay(50)
+            // Fetched off the main thread; a newer move cancels it.
+            val picture = url?.let { loadAmbient(context, it) }
+            fading?.join()
+            shown = url
+            if (picture == null && current == null) return@collectLatest
+            // The swap and its fade run apart from the next move, which can't cancel them: a fade
+            // left halfway would dim the art.
+            fading =
+                scope.launch {
+                    previous = current
+                    current = picture
+                    fade.snapTo(0f)
+                    fade.animateTo(1f, tween(AMBIENT_FADE_MS))
+                    previous = null
+                }
         }
     }
+    val incoming = current
+    val outgoing = previous
+    if (incoming == null && outgoing == null) return
+    Box(Modifier.fillMaxSize()) {
+        // The incoming picture is drawn over the outgoing one, which would dim the art halfway
+        // through. The outgoing one is drawn just enough stronger that the mix stays as bright as
+        // a single picture at 0.3 throughout.
+        if (outgoing != null) AmbientSlot(outgoing) { fade.value.let { t -> AMBIENT_ALPHA * (1f - t) / (1f - AMBIENT_ALPHA * t) } }
+        if (incoming != null) AmbientSlot(incoming) { AMBIENT_ALPHA * fade.value }
+        Box(
+            Modifier.fillMaxSize().bakedShade("search-ambient") {
+                drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.65f), 0.45f to Color.Black.copy(alpha = 0.35f), 1f to Color.Black.copy(alpha = 0.8f)))
+            },
+        )
+    }
+}
+
+@Composable
+private fun AmbientSlot(
+    picture: Painter,
+    alpha: () -> Float,
+) {
+    Image(
+        painter = picture,
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier =
+            Modifier.fillMaxSize().graphicsLayer {
+                // Per-draw alpha: exact for a single picture, and no full-screen offscreen pass.
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+                this.alpha = alpha()
+            },
+    )
+}
+
+/** The picture at [url] through the app's image loader (and its caches), or null if it fails. */
+private suspend fun loadAmbient(
+    context: Context,
+    url: String,
+): Painter? {
+    val result = context.imageLoader.execute(ImageRequest.Builder(context).data(url).build())
+    return (result as? SuccessResult)?.image?.asPainter(context)
 }

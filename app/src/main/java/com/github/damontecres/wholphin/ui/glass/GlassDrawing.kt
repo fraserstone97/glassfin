@@ -41,6 +41,8 @@ import kotlin.math.sqrt
  * Soft shadows drawn from cached bitmaps instead of RenderNode elevation, which TV Mali GPUs
  * handle badly. Each (size, radius, blur) is rendered once in
  * software at half resolution, turned into a hardware bitmap and reused by every tile of that size.
+ * Sizes are rounded up to [SHADOW_BUCKET_PX] steps and the shadow is stretched to the size drawn,
+ * so a new button label width reuses a shadow instead of blurring a new one.
  */
 object ShadowCache {
     private data class Key(
@@ -60,6 +62,20 @@ object ShadowCache {
 
     /** All values in real px. */
     fun get(
+        w: Int,
+        h: Int,
+        radius: Float,
+        blur: Float,
+    ): Shadow {
+        val bw = shadowBucket(w)
+        val bh = shadowBucket(h)
+        // A circle or capsule stays one at the rounded-up size, so its ends stay round once the
+        // shadow is stretched back to the real size.
+        val r = if (2f * radius >= min(w, h) - 1f) min(bw, bh) / 2f else radius
+        return render(bw, bh, r, blur)
+    }
+
+    private fun render(
         w: Int,
         h: Int,
         radius: Float,
@@ -91,6 +107,15 @@ object ShadowCache {
         return Shadow(finalBitmap.asImageBitmap(), margin).also { cache.put(key, it) }
     }
 }
+
+/** Shadow sizes are cached in steps of this many px. */
+const val SHADOW_BUCKET_PX = 16
+
+/** [px] rounded up to the next [SHADOW_BUCKET_PX] step (1 and 16 give 16, 17 gives 32). */
+fun shadowBucket(px: Int): Int = if (px <= 0) 0 else (px + SHADOW_BUCKET_PX - 1) / SHADOW_BUCKET_PX * SHADOW_BUCKET_PX
+
+/** Shadows are ALPHA_8 bitmaps drawn black: one filter shared by every draw. */
+private val ShadowTint = androidx.compose.ui.graphics.ColorFilter.tint(Color.Black)
 
 /**
  * Draws a cached soft shadow for a shape of [size] (this DrawScope's size by default), offset by
@@ -125,7 +150,7 @@ fun DrawScope.drawSoftShadow(
         dstOffset = IntOffset((topLeft.x - m).roundToInt(), (topLeft.y - m + dy).roundToInt()),
         dstSize = IntSize((size.width + 2 * m).roundToInt(), (size.height + 2 * m).roundToInt()),
         alpha = alpha.coerceIn(0f, 1f),
-        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Color.Black),
+        colorFilter = ShadowTint,
     )
 }
 

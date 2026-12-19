@@ -68,6 +68,21 @@ internal val WHOLPHIN_BASE: Version = Version.fromString("1.1.2")
 internal fun wholphinUpgradeGates(previousVersionName: String?): Pair<Version, Version> =
     (if (previousVersionName == null) Version.fromString("0.0.0") else WHOLPHIN_BASE) to WHOLPHIN_BASE
 
+/** Wholphin's Max Bitrate default, which held back direct play of the highest-bitrate files. */
+internal const val WHOLPHIN_DEFAULT_BITRATE = 100 * AppPreference.MEGA_BIT
+
+/**
+ * Glassfin: Max Bitrate left at Wholphin's 100 Mbps default becomes No Limit, so a file above
+ * it plays direct instead of being re-encoded by the server. Any other bitrate was chosen on
+ * purpose and stays.
+ */
+internal fun AppPreferences.withNoLimitBitrate(): AppPreferences =
+    if (playbackPreferences.maxBitrate == WHOLPHIN_DEFAULT_BITRATE) {
+        updatePlaybackPreferences { maxBitrate = AppPreference.NO_LIMIT_BITRATE }
+    } else {
+        this
+    }
+
 @Singleton
 class AppUpgradeHandler
     @Inject
@@ -140,7 +155,7 @@ class AppUpgradeHandler
          * Glassfin: switches on Wholphin's Dolby Vision settings (prefer Dolby Vision over HDR10+,
          * convert profile 7 to 8.1) once, for an install made before they became Glassfin's
          * defaults. Not tied to the version, so it needs no version bump. They stay switchable in
-         * Settings > Experimental afterwards.
+         * Settings > HDR Formats afterwards.
          */
         suspend fun applyGlassfinDolbyVisionDefaults() {
             val prefs = PreferenceManager.getDefaultSharedPreferences(context)
@@ -185,6 +200,20 @@ class AppUpgradeHandler
         }
 
         /**
+         * Glassfin: raises Max Bitrate from Wholphin's 100 Mbps default to No Limit once, for an
+         * install made while that was the default (see [withNoLimitBitrate]). Not tied to the
+         * version, so it needs no version bump; a fresh install already starts at No Limit. It
+         * stays switchable in Settings afterwards.
+         */
+        suspend fun applyGlassfinNoLimitBitrate() {
+            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+            if (prefs.getBoolean(GLASSFIN_MAX_BITRATE_KEY, false)) return
+            appPreferences.updateData { it.withNoLimitBitrate() }
+            prefs.edit(true) { putBoolean(GLASSFIN_MAX_BITRATE_KEY, true) }
+            Timber.i("Glassfin: Max Bitrate checked for the old default")
+        }
+
+        /**
          * Copies the font file used by MPV subtitles to the app's files directory
          */
         fun copySubfont(overwrite: Boolean) {
@@ -216,6 +245,7 @@ class AppUpgradeHandler
             const val GLASSFIN_DOLBY_VISION_DEFAULTS_KEY = "glassfin.dolby_vision_defaults.1"
             const val GLASSFIN_THEME_MUSIC_OFF_KEY = "glassfin.theme_music_off.1"
             const val GLASSFIN_ONE_CLICK_PAUSE_KEY = "glassfin.one_click_pause.1"
+            const val GLASSFIN_MAX_BITRATE_KEY = "glassfin.max_bitrate.1"
         }
 
         /**

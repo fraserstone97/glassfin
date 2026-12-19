@@ -32,6 +32,7 @@ import com.github.damontecres.wholphin.preferences.AppPreference
 import com.github.damontecres.wholphin.preferences.AppSliderPreference
 import com.github.damontecres.wholphin.preferences.AppStringPreference
 import com.github.damontecres.wholphin.preferences.AppSwitchPreference
+import com.github.damontecres.wholphin.preferences.ScreensaverPreference
 import com.github.damontecres.wholphin.ui.components.DialogParams
 import com.github.damontecres.wholphin.ui.components.DialogPopup
 import com.github.damontecres.wholphin.ui.isNotNullOrBlank
@@ -50,6 +51,7 @@ fun <T> ComposablePreference(
     modifier: Modifier = Modifier,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     onClickPreference: (AppClickablePreference<*>) -> Unit = {},
+    prefs: Any? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -124,11 +126,14 @@ fun <T> ComposablePreference(
         }
 
         is AppSwitchPreference -> {
+            val note =
+                prefs?.let { (preference as AppSwitchPreference<Any?>).inactiveSummary?.invoke(it) }
             SwitchPreference(
                 title = title,
                 value = value as Boolean,
                 onClick = { onValueChange.invoke(!value as T) },
                 summary = preference.summary(context, value),
+                note = note?.let { stringResource(it) },
                 interactionSource = interactionSource,
                 modifier = modifier,
             )
@@ -226,6 +231,10 @@ fun <T> ComposablePreference(
                     subtitles?.getOrNull(index)?.let { Text(it) }
                 },                optionLabel = { index, _ -> values[index] },
                 optionSubtitle = { index -> subtitles?.getOrNull(index) },
+                // The screensaver needs at least one type to show; with none it would show anything
+                minSelected = if (preference === ScreensaverPreference.ItemTypes) 1 else 0,
+                modifier = modifier,
+                interactionSource = interactionSource,
             )
         }
 

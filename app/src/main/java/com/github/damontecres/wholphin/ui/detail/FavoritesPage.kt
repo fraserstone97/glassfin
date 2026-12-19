@@ -16,6 +16,7 @@ import com.github.damontecres.wholphin.data.model.CollectionFolderFilter
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.ui.OneTimeLaunchedEffect
 import com.github.damontecres.wholphin.ui.components.CollectionFolderViewContent
+import com.github.damontecres.wholphin.ui.components.EmptyStateText
 import com.github.damontecres.wholphin.ui.components.ErrorMessage
 import com.github.damontecres.wholphin.ui.components.GridClickActions
 import com.github.damontecres.wholphin.ui.components.KeyedTabbedPage
@@ -25,6 +26,13 @@ import com.github.damontecres.wholphin.ui.components.rememberContextMenu
 import com.github.damontecres.wholphin.ui.data.rememberSortOptions
 import com.github.damontecres.wholphin.ui.tryRequestFocus
 import com.github.damontecres.wholphin.ui.glass.GlassEmptyState
+
+/** The empty Favourites page, and a tab whose favourites have all been removed. */
+private val NoFavourites =
+    EmptyStateText(
+        title = "No Favourites",
+        message = "Select + on a film, show, collection or person and it will appear here.",
+    )
 
 @Composable
 fun FavoritesPage(
@@ -50,8 +58,8 @@ fun FavoritesPage(
 
         FavoritesLoadingState.NoFavorites -> {
             GlassEmptyState(
-                title = "No Favourites",
-                message = "Select + on a film, show, collection or person and it will appear here.",
+                title = NoFavourites.title,
+                message = NoFavourites.message,
                 modifier = modifier,
             )
         }
@@ -101,6 +109,8 @@ fun FavoritesPage(
                         },
                         focusRequesterOnEmpty = null,
                         filterOptions = DefaultForFavoritesFilterOptions,
+                        // A tab emptied since it loaded says the same as the empty page.
+                        emptyState = NoFavourites,
                     )
 
                     contextMenu.Compose()

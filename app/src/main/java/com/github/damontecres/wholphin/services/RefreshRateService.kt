@@ -43,8 +43,7 @@ class RefreshRateService
                 Timber.v("Not switching either refresh rate nor resolution")
                 return@withContext
             }
-            val displayManager =
-                MainActivity.instance.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
             val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
             val displayModes =
                 display.supportedModes
@@ -54,6 +53,11 @@ class RefreshRateService
                         compareByDescending<DisplayMode>({ it.physicalWidth * it.physicalHeight })
                             .thenBy { it.refreshRateRounded },
                     )
+            if (hasOneMode(displayModes)) {
+                // Nothing to switch to on a screen with a single mode
+                Timber.v("Display has one mode, not switching")
+                return@withContext
+            }
 
             val currentDisplayMode = display.mode
             require(stream.type == MediaStreamType.VIDEO) { "Stream is not video" }
@@ -83,7 +87,12 @@ class RefreshRateService
                     Handler(Looper.myLooper() ?: Looper.getMainLooper()),
                 )
                 try {
-                    MainActivity.instance.changeDisplayMode(targetMode.modeId)
+                    val activity = MainActivity.instance
+                    if (activity == null) {
+                        Timber.w("No activity to switch the display mode")
+                        return@withContext
+                    }
+                    activity.changeDisplayMode(targetMode.modeId)
                     val result =
                         withTimeoutOrNull(5.seconds) {
                             listener.deferred.await()
@@ -119,7 +128,16 @@ class RefreshRateService
          * Reset the display mode to the original
          */
         fun resetRefreshRate() {
-            MainActivity.instance.changeDisplayMode(0)
+            val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            val modes =
+                displayManager
+                    .getDisplay(Display.DEFAULT_DISPLAY)
+                    ?.supportedModes
+                    .orEmpty()
+                    .map { DisplayMode(it) }
+            // A screen with a single mode never left it
+            if (hasOneMode(modes)) return
+            MainActivity.instance?.changeDisplayMode(0)
         }
 
         /**
@@ -208,6 +226,15 @@ class RefreshRateService
                         ?: candidates.maxByOrNull { it.physicalWidth * it.physicalHeight }
                 }
             }
+
+            /**
+             * True when the screen offers only one size and refresh rate, so there is nothing to
+             * switch. Rates are compared to a hundredth of a hertz, so 59.94 and 60 stay apart.
+             */
+            fun hasOneMode(displayModes: List<DisplayMode>): Boolean =
+                displayModes
+                    .distinctBy { Triple(it.physicalWidth, it.physicalHeight, (it.refreshRate * 100).roundToInt()) }
+                    .size <= 1
 
             fun frameRateMatches(
                 refreshRateRounded: Int,

@@ -3,6 +3,10 @@ package com.github.damontecres.wholphin.util
 import androidx.media3.common.DrmInitData
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import com.github.damontecres.wholphin.preferences.ExperimentalPreferences
+import com.github.damontecres.wholphin.util.profile.MediaCodecCapabilitiesTest
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -72,7 +76,54 @@ class DolbyVisionProfile7ConversionTest {
         assertSame(encrypted, DolbyVisionProfile7Conversion.advertiseAsProfile8(encrypted))
     }
 
+    @Test
+    fun isWantedWithExperimentalSettingsOff() {
+        // The conversion follows its own setting, not the Experimental Settings switch
+        val experimental = experimental(enabled = false, convert = true)
+
+        assertTrue(DolbyVisionProfile7Conversion.isWanted(experimental, profile8OnlyDevice()))
+    }
+
+    @Test
+    fun isNotWantedWhenItsSettingIsOff() {
+        assertFalse(
+            DolbyVisionProfile7Conversion.isWanted(experimental(enabled = true, convert = false), profile8OnlyDevice()),
+        )
+        assertFalse(
+            DolbyVisionProfile7Conversion.isWanted(experimental(enabled = false, convert = false), profile8OnlyDevice()),
+        )
+    }
+
+    @Test
+    fun isNotWantedOnADeviceThatDecodesProfile7Itself() {
+        val device =
+            mockk<MediaCodecCapabilitiesTest> {
+                every { supportsHevcDolbyVisionEL() } returns true
+                every { supportsHevcDolbyVisionProfile8() } returns true
+            }
+
+        assertFalse(DolbyVisionProfile7Conversion.isWanted(experimental(enabled = false, convert = true), device))
+    }
+
     private companion object {
+        fun experimental(
+            enabled: Boolean,
+            convert: Boolean,
+        ): ExperimentalPreferences =
+            ExperimentalPreferences
+                .newBuilder()
+                .apply {
+                    this.enabled = enabled
+                    convertDolbyVisionProfile7 = convert
+                }.build()
+
+        /** A device whose Dolby Vision decoder lists profile 8 but not profile 7, like the TV's */
+        fun profile8OnlyDevice(): MediaCodecCapabilitiesTest =
+            mockk {
+                every { supportsHevcDolbyVisionEL() } returns false
+                every { supportsHevcDolbyVisionProfile8() } returns true
+            }
+
         fun dolbyVision(codecs: String?): Format =
             Format
                 .Builder()

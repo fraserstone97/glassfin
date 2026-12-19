@@ -2,11 +2,9 @@ package com.github.damontecres.wholphin.ui.preferences.user
 
 import android.widget.Toast
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -22,11 +20,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
@@ -81,157 +82,161 @@ fun UserProfilePreferencesContent(
     val subtitleLanguagePref by viewModel.subtitleLanguage.collectAsState()
     var showPreferredLanguageDialog by remember { mutableStateOf<Boolean?>(null) }
 
-    var visible by remember { mutableStateOf(false) }
+    // The list fades in as it slides in from half its width. A layer with modulated alpha fades
+    // each row as it draws, so the fade needs no offscreen pass.
+    val entrance = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        // Forces the animated to trigger
-        visible = true
+        // Settles to within about a pixel of the end, so the slide doesn't snap its last few pixels
+        entrance.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = 0.002f))
+    }
+    LaunchedEffect(Unit) {
+        // One frame on, once the list has its first rows
+        withFrameNanos { }
+        focusRequester.tryRequestFocus()
     }
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn() + slideInHorizontally { it / 2 },
-        exit = fadeOut() + slideOutHorizontally { it / 2 },
-        modifier = modifier,
+    Column(
+        modifier =
+            modifier.graphicsLayer {
+                alpha = entrance.value
+                translationX = (1f - entrance.value) * size.width / 2f
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            },
     ) {
-        LaunchedEffect(Unit) {
-            focusRequester.tryRequestFocus()
-        }
-        Column {
-            LazyColumn(
-                state = state,
-                horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout.ROW_GAP.ap),
-                contentPadding = PaddingValues(top = com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout.FIRST_ROW.ap, bottom = 240.ap),
-                modifier = Modifier,
-            ) {
-                UserProfileSettings.Preferences.forEachIndexed { groupIndex, group ->
+        LazyColumn(
+            state = state,
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout.ROW_GAP.ap),
+            contentPadding = PaddingValues(top = com.github.damontecres.wholphin.ui.glass.settings.SettingsLayout.FIRST_ROW.ap, bottom = 240.ap),
+            modifier = Modifier,
+        ) {
+            UserProfileSettings.Preferences.forEachIndexed { groupIndex, group ->
+                item {
+                    com.github.damontecres.wholphin.ui.glass.settings.GlassSettingsHeader(stringResource(group.title))
+                }
+                val groupPreferences =
+                    group.preferences +
+                        group.conditionalPreferences
+                            .filter { it.condition.invoke(preferences) }
+                            .map { it.preferences }
+                            .flatten()
+                groupPreferences.forEachIndexed { prefIndex, pref ->
+                    pref as AppPreference<JellyfinUserPreferences, Any>
                     item {
-                        com.github.damontecres.wholphin.ui.glass.settings.GlassSettingsHeader(stringResource(group.title))
-                    }
-                    val groupPreferences =
-                        group.preferences +
-                            group.conditionalPreferences
-                                .filter { it.condition.invoke(preferences) }
-                                .map { it.preferences }
-                                .flatten()
-                    groupPreferences.forEachIndexed { prefIndex, pref ->
-                        pref as AppPreference<JellyfinUserPreferences, Any>
-                        item {
-                            val interactionSource = remember { MutableInteractionSource() }
-                            val focused = interactionSource.collectIsFocusedAsState().value
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val focused = interactionSource.collectIsFocusedAsState().value
 
-                            val modifier =
-                                Modifier
-                                    .ifElse(
-                                        groupIndex == focusedIndex.first && prefIndex == focusedIndex.second,
-                                        Modifier.focusRequester(focusRequester),
-                                    ).onFocusChanged {
-                                        if (it.isFocused) focusedIndex = Pair(groupIndex, prefIndex)
-                                    }
-
-                            LaunchedEffect(focused) {
-                                if (focused) {
-                                    focusedIndex = Pair(groupIndex, prefIndex)
-                                    onFocus.invoke(groupIndex, prefIndex)
+                        val modifier =
+                            Modifier
+                                .ifElse(
+                                    groupIndex == focusedIndex.first && prefIndex == focusedIndex.second,
+                                    Modifier.focusRequester(focusRequester),
+                                ).onFocusChanged {
+                                    if (it.isFocused) focusedIndex = Pair(groupIndex, prefIndex)
                                 }
+
+                        LaunchedEffect(focused) {
+                            if (focused) {
+                                focusedIndex = Pair(groupIndex, prefIndex)
+                                onFocus.invoke(groupIndex, prefIndex)
                             }
-                            when (pref) {
-                                UserProfileSettings.PreferredAudioLang -> {
-                                    ClickPreference(
-                                        title = stringResource(pref.title),
-                                        onClick = { showPreferredLanguageDialog = true },
-                                        summary = audioLanguagePref.selected.displayString.getString(),
-                                        interactionSource = interactionSource,
-                                        modifier = modifier,
-                                    )
-                                }
+                        }
+                        when (pref) {
+                            UserProfileSettings.PreferredAudioLang -> {
+                                ClickPreference(
+                                    title = stringResource(pref.title),
+                                    onClick = { showPreferredLanguageDialog = true },
+                                    summary = audioLanguagePref.selected.displayString.getString(),
+                                    interactionSource = interactionSource,
+                                    modifier = modifier,
+                                )
+                            }
 
-                                UserProfileSettings.PreferredSubtitleLang -> {
-                                    ClickPreference(
-                                        title = stringResource(pref.title),
-                                        onClick = { showPreferredLanguageDialog = false },
-                                        summary = subtitleLanguagePref.selected.displayString.getString(),
-                                        interactionSource = interactionSource,
-                                        modifier = modifier,
-                                    )
-                                }
+                            UserProfileSettings.PreferredSubtitleLang -> {
+                                ClickPreference(
+                                    title = stringResource(pref.title),
+                                    onClick = { showPreferredLanguageDialog = false },
+                                    summary = subtitleLanguagePref.selected.displayString.getString(),
+                                    interactionSource = interactionSource,
+                                    modifier = modifier,
+                                )
+                            }
 
-                                UserProfileSettings.SubtitleModePref -> {
-                                    pref as AppChoicePreference<JellyfinUserPreferences, SubtitleModePreference>
-                                    val value = preferences.subtitleMode
-                                    val values = stringArrayResource(pref.displayValues).toList()
-                                    val summary =
-                                        when (value) {
-                                            SubtitleModePreference.USE_USER_PROFILE -> {
-                                                val userMode = userDto?.configuration?.subtitleMode
-                                                if (userMode != null) {
-                                                    "${values[0]} - ${stringResource(userMode.stringRes)}"
-                                                } else {
-                                                    values[0]
-                                                }
-                                            }
-
-                                            else -> {
-                                                values[value.ordinal]
+                            UserProfileSettings.SubtitleModePref -> {
+                                pref as AppChoicePreference<JellyfinUserPreferences, SubtitleModePreference>
+                                val value = preferences.subtitleMode
+                                val values = stringArrayResource(pref.displayValues).toList()
+                                val summary =
+                                    when (value) {
+                                        SubtitleModePreference.USE_USER_PROFILE -> {
+                                            val userMode = userDto?.configuration?.subtitleMode
+                                            if (userMode != null) {
+                                                "${values[0]} - ${stringResource(userMode.stringRes)}"
+                                            } else {
+                                                values[0]
                                             }
                                         }
-                                    val selectedIndex =
-                                        remember(value) { pref.valueToIndex.invoke(value) }
-                                    ChoicePreference(
-                                        title = stringResource(pref.title),
-                                        summary = summary,
-                                        possibleValues = values,
-                                        selectedIndex = selectedIndex,
-                                        onValueChange = { index ->
-                                            viewModel.updatePreferences {
-                                                it.copy(subtitleMode = SubtitleModePreference.entries[index])
-                                            }
-                                        },
-                                        modifier = modifier,
-                                        interactionSource = interactionSource,
-                                        subtitleDisplay = { index, _ ->
-                                            val userMode = userDto?.configuration?.subtitleMode
-                                            if (index == 0 && userMode != null) {
-                                                {
-                                                    Text(stringResource(userMode.stringRes))
-                                                }
-                                            } else {
-                                                null
-                                            }
-                                        },
-                                    )
-                                }
 
-                                else -> {
-                                    val value = pref.getter.invoke(preferences)
-                                    ComposablePreference(
-                                        preference = pref,
-                                        value = value,
-                                        onNavigate = viewModel.navigationManager::navigateTo,
-                                        onValueChange = { newValue ->
-                                            val validation = pref.validate(preferences, newValue)
-                                            when (validation) {
-                                                is PreferenceValidation.Invalid -> {
-                                                    // TODO?
-                                                    Toast
-                                                        .makeText(
-                                                            context,
-                                                            validation.message,
-                                                            Toast.LENGTH_SHORT,
-                                                        ).show()
-                                                }
+                                        else -> {
+                                            values[value.ordinal]
+                                        }
+                                    }
+                                val selectedIndex =
+                                    remember(value) { pref.valueToIndex.invoke(value) }
+                                ChoicePreference(
+                                    title = stringResource(pref.title),
+                                    summary = summary,
+                                    possibleValues = values,
+                                    selectedIndex = selectedIndex,
+                                    onValueChange = { index ->
+                                        viewModel.updatePreferences {
+                                            it.copy(subtitleMode = SubtitleModePreference.entries[index])
+                                        }
+                                    },
+                                    modifier = modifier,
+                                    interactionSource = interactionSource,
+                                    subtitleDisplay = { index, _ ->
+                                        val userMode = userDto?.configuration?.subtitleMode
+                                        if (index == 0 && userMode != null) {
+                                            {
+                                                Text(stringResource(userMode.stringRes))
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    },
+                                )
+                            }
 
-                                                PreferenceValidation.Valid -> {
-                                                    viewModel.updatePreferences {
-                                                        pref.setter(preferences, newValue)
-                                                    }
+                            else -> {
+                                val value = pref.getter.invoke(preferences)
+                                ComposablePreference(
+                                    preference = pref,
+                                    value = value,
+                                    onNavigate = viewModel.navigationManager::navigateTo,
+                                    onValueChange = { newValue ->
+                                        val validation = pref.validate(preferences, newValue)
+                                        when (validation) {
+                                            is PreferenceValidation.Invalid -> {
+                                                // TODO?
+                                                Toast
+                                                    .makeText(
+                                                        context,
+                                                        validation.message,
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                            }
+
+                                            PreferenceValidation.Valid -> {
+                                                viewModel.updatePreferences {
+                                                    pref.setter(preferences, newValue)
                                                 }
                                             }
-                                        },
-                                        interactionSource = interactionSource,
-                                        modifier = modifier,
-                                    )
-                                }
+                                        }
+                                    },
+                                    interactionSource = interactionSource,
+                                    modifier = modifier,
+                                )
                             }
                         }
                     }

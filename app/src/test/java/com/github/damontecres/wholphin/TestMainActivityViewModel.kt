@@ -58,6 +58,7 @@ class TestMainActivityViewModel {
     private val backdropService: BackdropService = mockk(relaxed = true)
     private val appUpgradeHandler: AppUpgradeHandler = mockk()
     private val intentService: IntentService = mockk()
+    private val voiceInputManager: com.github.damontecres.wholphin.ui.components.VoiceInputManager = mockk(relaxed = true)
 
     val viewModel =
         MainActivityViewModel(
@@ -70,6 +71,7 @@ class TestMainActivityViewModel {
             backdropService,
             appUpgradeHandler,
             intentService,
+            voiceInputManager,
         )
 
     private val serverId = UUID.randomUUID()

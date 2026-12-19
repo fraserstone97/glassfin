@@ -18,9 +18,11 @@ import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.ui.components.ContextMenu
 import com.github.damontecres.wholphin.ui.components.ContextMenuActions
 import com.github.damontecres.wholphin.ui.components.ContextMenuDialog
+import com.github.damontecres.wholphin.ui.components.DelayedLoadingPage
 import com.github.damontecres.wholphin.ui.components.ErrorMessage
-import com.github.damontecres.wholphin.ui.components.LoadingPage
 import com.github.damontecres.wholphin.ui.components.Optional
+import com.github.damontecres.wholphin.ui.components.PAGE_SPINNER_DELAY
+import com.github.damontecres.wholphin.ui.components.fadeInWhenLoaded
 import com.github.damontecres.wholphin.ui.data.AddPlaylistViewModel
 import com.github.damontecres.wholphin.ui.data.ItemDetailsDialog
 import com.github.damontecres.wholphin.ui.data.ItemDetailsDialogInfo
@@ -133,6 +135,8 @@ fun CollectionDetails(
         }
     val onClickViewOptions = remember { { showViewOptionsDialog = true } }
 
+    val pageModifier = modifier.fadeInWhenLoaded(state.loadingState == LoadingState.Success)
+
     when (val s = state.loadingState) {
         is LoadingState.Error -> {
             ErrorMessage(s, modifier)
@@ -141,7 +145,7 @@ fun CollectionDetails(
         LoadingState.Loading,
         LoadingState.Pending,
         -> {
-            LoadingPage(modifier)
+            DelayedLoadingPage(modifier, delay = PAGE_SPINNER_DELAY)
         }
 
         LoadingState.Success -> {
@@ -162,6 +166,8 @@ fun CollectionDetails(
             GlassCollectionContent(
                 collection = collection,
                 shelves = shelves,
+                yearSpan = state.summary.yearSpan,
+                itemCount = state.summary.itemCount,
                 playAllOnClick = onClickPlayAll,
                 overviewOnClick = { overviewDialog = ItemDetailsDialogInfo(collection) },
                 favoriteOnClick = { viewModel.setFavorite(collection.id, !collection.favorite, null) },
@@ -181,7 +187,7 @@ fun CollectionDetails(
                 },
                 onClickItem = { i, type, item -> onClickItem(position(i, type), item) },
                 onLongClickItem = { i, type, item -> onLongClickItem(position(i, type), item) },
-                modifier = modifier,
+                modifier = pageModifier,
             )
         }
     }

@@ -140,13 +140,12 @@ class ServerEventListener
                 }
         }
 
-        override fun onResume(owner: LifecycleOwner) {
+        // The socket follows the activity's started state rather than its resumed state. A
+        // see-through panel from another app (a launcher's Control Centre, the TV's own Picture and
+        // Sound panels) only pauses the activity, and dropping and re-opening the socket under each
+        // one would also post this client's capabilities again every time it closes.
+        override fun onStart(owner: LifecycleOwner) {
             serverRepository.current.value?.let { init(it.server, it.user) }
-        }
-
-        override fun onPause(owner: LifecycleOwner) {
-            Timber.v("Cancelling WebSocket")
-            listenJob?.cancel()
         }
 
         override fun onStop(owner: LifecycleOwner) {

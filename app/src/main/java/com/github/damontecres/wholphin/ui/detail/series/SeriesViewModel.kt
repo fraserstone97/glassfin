@@ -11,6 +11,7 @@ import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
+import com.github.damontecres.wholphin.data.model.LocalTrailer
 import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.data.model.Trailer
 import com.github.damontecres.wholphin.preferences.AppPreferences
@@ -28,11 +29,16 @@ import com.github.damontecres.wholphin.services.TrailerService
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.deleteItem
 import com.github.damontecres.wholphin.ui.ItemRowFields
+import com.github.damontecres.wholphin.ui.detail.PAGE_SETTLE_MS
+import com.github.damontecres.wholphin.ui.detail.ifDone
+import com.github.damontecres.wholphin.ui.detail.lazyLocalTrailers
+import com.github.damontecres.wholphin.ui.detail.loadAsync
+import com.github.damontecres.wholphin.ui.detail.mergeTrailers
+import com.github.damontecres.wholphin.ui.detail.publishTogether
 import com.github.damontecres.wholphin.ui.equalsNotNull
 import com.github.damontecres.wholphin.ui.gt
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
-import com.github.damontecres.wholphin.ui.letNotEmpty
 import com.github.damontecres.wholphin.ui.lt
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.showToast
@@ -66,6 +72,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.libraryApi
 import org.jellyfin.sdk.api.client.extensions.tvShowsApi
@@ -80,6 +87,7 @@ import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.jellyfin.sdk.model.api.request.GetSimilarItemsRequest
 import timber.log.Timber
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 @HiltViewModel(assistedFactory = SeriesViewModel.Factory::class)
 class SeriesViewModel
@@ -125,30 +133,53 @@ class SeriesViewModel
          */
         val nextUp = MutableStateFlow<BaseItem?>(null)
 
+        /** Set once the show has been shown. */
+        @Volatile
+        private var shown = false
+        private var resumes = 0
+        private var pageResumes = 0
+
+        /** The show's own trailer files: loaded with the shelves, or sooner if the trailer button is pressed. */
+        @Volatile
+        private var localTrailers: Deferred<List<Trailer>>? = null
+
+        /** Each season's episodes, loaded once (or being loaded), so going back to a season is instant. */
+        private val episodeCache = ConcurrentHashMap<UUID, Deferred<EpisodeList>>()
+
+        /** The season whose episodes the page should show (they may still be loading). */
+        @Volatile
+        private var selectedSeasonId: UUID? = null
+        private var episodesJob: Job? = null
+
+        /** The Play button's episode: the asked-for one unless watched since, else next up, else the first. */
+        private suspend fun fetchNextUp(): BaseItem? {
+            val fields = listOf(ItemFields.MEDIA_SOURCES, ItemFields.OVERVIEW, ItemFields.PARENT_ID)
+            // Opened from an episode (Continue Watching, search): that episode leads,
+            // unless it has been watched since.
+            val asked =
+                seasonEpisodeIds?.episodeId?.let { id ->
+                    api.userLibraryApi
+                        .getItem(id)
+                        .content
+                        .takeIf { it.userData?.played != true }
+                }
+            val next =
+                asked ?: api.tvShowsApi
+                    .getNextUp(seriesId = seriesId, fields = fields, enableResumable = true)
+                    .content.items
+                    .firstOrNull()
+                    ?: api.tvShowsApi
+                        .getEpisodes(seriesId, limit = 1, fields = fields)
+                        .content.items
+                        .firstOrNull()
+            return next?.let { BaseItem(it) }
+        }
+
         fun loadNextUp() {
             if (seriesPageType != SeriesPageType.DETAILS) return
             viewModelScope.launchIO {
                 try {
-                    val fields = listOf(ItemFields.MEDIA_SOURCES, ItemFields.OVERVIEW, ItemFields.PARENT_ID)
-                    // Opened from an episode (Continue Watching, search): that episode leads,
-                    // unless it has been watched since.
-                    val asked =
-                        seasonEpisodeIds?.episodeId?.let { id ->
-                            api.userLibraryApi
-                                .getItem(id)
-                                .content
-                                .takeIf { it.userData?.played != true }
-                        }
-                    val next =
-                        asked ?: api.tvShowsApi
-                            .getNextUp(seriesId = seriesId, fields = fields, enableResumable = true)
-                            .content.items
-                            .firstOrNull()
-                            ?: api.tvShowsApi
-                                .getEpisodes(seriesId, limit = 1, fields = fields)
-                                .content.items
-                                .firstOrNull()
-                    nextUp.value = next?.let { BaseItem(it) }
+                    nextUp.value = fetchNextUp()
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
@@ -157,34 +188,129 @@ class SeriesViewModel
             }
         }
 
-        /** Glassfin: load a season's episodes, starting at [episodeId] / [episodeNumber]. */
+        /**
+         * Glassfin: show a season's episodes, starting at [episodeId] / [episodeNumber]. The row
+         * on show stays until the new list is ready (the page dims it meanwhile), and a season
+         * seen before comes from memory.
+         */
         fun loadEpisodesAt(
             seasonId: UUID,
             seasonNum: Int?,
             episodeId: UUID?,
             episodeNumber: Int?,
         ) {
-            val current = state.value.episodes as? EpisodeList.Success
-            if (current?.seasonId == seasonId) return
-            _state.update { it.copy(episodes = EpisodeList.Loading) }
-            viewModelScope.launchIO(ExceptionHandler(true)) {
-                val episodes =
+            val shownId = (state.value.episodes as? EpisodeList.Success)?.seasonId
+            if (seasonId == selectedSeasonId && (seasonId == shownId || episodesJob?.isActive == true)) return
+            selectSeason(seasonId, seasonNum, episodeId, episodeNumber)?.let { list ->
+                _state.update { it.copy(episodes = list) }
+            }
+        }
+
+        /** Glassfin: start loading a season's episodes before it is chosen (its tab has focus). */
+        fun prefetchEpisodes(
+            seasonId: UUID,
+            seasonNum: Int?,
+            episodeId: UUID?,
+            episodeNumber: Int?,
+        ) {
+            if (seriesPageType != SeriesPageType.DETAILS) return
+            episodesFor(seasonId, seasonNum, episodeId, episodeNumber)
+        }
+
+        /**
+         * Makes [seasonId] the season to show. Returns its episodes if they are ready now;
+         * otherwise they are published when they arrive (unless another season is chosen first).
+         */
+        private fun selectSeason(
+            seasonId: UUID,
+            seasonNum: Int?,
+            episodeId: UUID?,
+            episodeNumber: Int?,
+        ): EpisodeList? {
+            selectedSeasonId = seasonId
+            episodesJob?.cancel()
+            val list = episodesFor(seasonId, seasonNum, episodeId, episodeNumber)
+            list.ifDone()?.let { return it }
+            episodesJob =
+                viewModelScope.launchIO {
+                    val episodes = list.await()
+                    _state.update { if (selectedSeasonId == seasonId) it.copy(episodes = episodes) else it }
+                }
+            return null
+        }
+
+        /** A season's episodes: from memory if loaded (or loading) before, else a new load. */
+        private fun episodesFor(
+            seasonId: UUID,
+            seasonNum: Int?,
+            episodeId: UUID?,
+            episodeNumber: Int?,
+        ): Deferred<EpisodeList> =
+            episodeCache.computeIfAbsent(seasonId) {
+                viewModelScope.async(WholphinDispatchers.IO) {
                     try {
                         loadEpisodesInternal(seasonId, seasonNum, episodeId, episodeNumber)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Timber.e(e, "Error loading episodes for $seriesId for season $seasonId")
+                        // Not kept, so choosing the season again tries again.
+                        episodeCache.remove(seasonId)
                         EpisodeList.Error(e)
                     }
-                _state.update { it.copy(episodes = episodes) }
+                }
             }
-        }
+
+        /** The episode a season's row opens at: the asked-for one or next up, when it is in that season. */
+        private fun episodeHint(
+            season: BaseItem,
+            next: BaseItem?,
+        ): Pair<UUID?, Int?> =
+            when {
+                seasonEpisodeIds?.episodeId != null && seasonEpisodeIds.seasonId == season.id -> {
+                    seasonEpisodeIds.episodeId to seasonEpisodeIds.episodeNumber
+                }
+
+                next != null && next.data.seasonId == season.id -> {
+                    next.id to next.data.indexNumber
+                }
+
+                else -> {
+                    null to null
+                }
+            }
 
         init {
             viewModelScope.launchIO {
                 Timber.v("Start")
                 addCloseable { themeSongPlayer.stop() }
+                val details = seriesPageType == SeriesPageType.DETAILS
+                // The seasons, the next-up episode and (opened from an episode) that episode's
+                // season need only the show's id, so they load alongside the show itself.
+                val seasonsDeferred = getSeasons(seasonEpisodeIds?.seasonNumber)
+                val nextUpDeferred =
+                    if (details) {
+                        viewModelScope.async(WholphinDispatchers.IO) {
+                            try {
+                                fetchNextUp()
+                            } catch (ex: CancellationException) {
+                                throw ex
+                            } catch (ex: Exception) {
+                                Timber.e(ex, "Error fetching next up for %s", seriesId)
+                                null
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                if (details && seasonEpisodeIds != null) {
+                    episodesFor(
+                        seasonEpisodeIds.seasonId,
+                        seasonEpisodeIds.seasonNumber,
+                        seasonEpisodeIds.episodeId,
+                        seasonEpisodeIds.episodeNumber,
+                    )
+                }
                 val series =
                     try {
                         api.userLibraryApi
@@ -204,8 +330,6 @@ class SeriesViewModel
                     }
                 }
                 backdropService.submit(series)
-
-                val seasonsDeferred = getSeasons(series, seasonEpisodeIds?.seasonNumber)
 
                 val episodeListDeferred =
                     if (seriesPageType == SeriesPageType.OVERVIEW) {
@@ -274,49 +398,50 @@ class SeriesViewModel
                             (episodes as? EpisodeList.Success)?.initialEpisodeIndex ?: 0,
                     )
                 }
-                _state.update {
-                    it.copy(
-                        series = DataLoadingState.Success(series),
-                        seasons = seasons,
-                        episodes = episodes,
-                        trailers = remoteTrailers,
-                    )
+                if (!details) {
+                    _state.update {
+                        it.copy(
+                            series = DataLoadingState.Success(series),
+                            seasons = seasons,
+                            episodes = episodes,
+                            trailers = remoteTrailers,
+                        )
+                    }
                 }
 
-                if (seriesPageType == SeriesPageType.DETAILS) {
-                    viewModelScope.launchIO {
-                        trailerService.getLocalTrailers(series).letNotEmpty { localTrailers ->
-                            _state.update { it.copy(trailers = localTrailers + remoteTrailers) }
+                var local: Deferred<List<Trailer>>? = null
+                if (details) {
+                    // The Play button's episode, so its label ("Resume S2, E3") and the badges are
+                    // right on the first frame. A slow reply holds the page up only briefly; it
+                    // still fills in when it comes.
+                    val next = nextUpDeferred?.let { d -> withTimeoutOrNull(NEXT_UP_WAIT_MS) { d.await() } }
+                    if (next != null) {
+                        nextUp.value = next
+                    } else if (nextUpDeferred != null) {
+                        viewModelScope.launchIO { nextUpDeferred.await()?.let { nextUp.value = it } }
+                    }
+                    // The season to open on, chosen here so the page starts there (no jump) and
+                    // its episodes start loading at once.
+                    val seasonIndex = initialSeasonIndex(seasons, seasonEpisodeIds, next)
+                    val ready =
+                        seasons.getOrNull(seasonIndex)?.let { season ->
+                            val (episodeId, episodeNumber) = episodeHint(season, next)
+                            selectSeason(season.id, season.indexNumber, episodeId, episodeNumber)
                         }
+                    local = viewModelScope.lazyLocalTrailers(trailerService, series)
+                    localTrailers = local
+                    _state.update {
+                        it.copy(
+                            series = DataLoadingState.Success(series),
+                            seasons = seasons,
+                            episodes = ready ?: it.episodes,
+                            trailers = mergeTrailers(it.trailers, emptyList(), remoteTrailers),
+                            // The trailer button keeps its place while the show's own trailers load.
+                            trailersPending = local != null,
+                            initialSeasonIndex = seasonIndex,
+                        )
                     }
-                    viewModelScope.launchIO {
-                        val people = peopleFavorites.getPeopleFor(series)
-                        _state.update { it.copy(people = people) }
-                    }
-                    viewModelScope.launchIO {
-                        val extras = extrasService.getExtras(series.id)
-                        _state.update { it.copy(extras = extras) }
-                    }
-                    if (state.value.similar.isEmpty()) {
-                        viewModelScope.launchIO {
-                            val similar =
-                                api.libraryApi
-                                    .getSimilarItems(
-                                        GetSimilarItemsRequest(
-                                            userId = serverRepository.currentUser?.id,
-                                            itemId = seriesId,
-                                            fields = ItemRowFields,
-                                            limit = 25,
-                                        ),
-                                    ).content.items
-                                    .map { BaseItem(it, true) }
-                            _state.update { it.copy(similar = similar) }
-                        }
-                    }
-                    viewModelScope.launchIO {
-                        val results = seerrService.similar(series).orEmpty()
-                        _state.update { it.copy(discovered = results) }
-                    }
+                    shown = true
                     viewModelScope.launchIO {
                         seerrService.active.collectLatest { active ->
                             val tv =
@@ -344,34 +469,124 @@ class SeriesViewModel
                                 deletedItem.item.id,
                                 seriesId,
                             )
-                            val seasons = getSeasons(series, seasonEpisodeIds?.seasonNumber).await()
+                            val seasons = getSeasons(seasonEpisodeIds?.seasonNumber).await()
                             _state.update { it.copy(seasons = seasons) }
                         }
                     }.catch { ex ->
                         Timber.e(ex, "Error refreshing after deleted item")
                     }.launchIn(viewModelScope)
+                if (details) loadShelves(series, remoteTrailers, local)
             }
         }
 
-        fun onResumePage() {
-            loadNextUp()
-            // Progress may have changed while playing: reload the season on show.
-            (state.value.episodes as? EpisodeList.Success)?.let { eps ->
-                viewModelScope.launchIO {
-                    try {
-                        eps.episodes.refresh()
-                        _state.update { it.copy(episodes = eps.copy()) }
-                    } catch (ex: Exception) {
-                        Timber.w(ex, "Error refreshing episodes")
+        /**
+         * Glassfin: everything under the episodes (cast, bonus content, related and the show's
+         * own trailers), loaded once the page has settled and shown in one update (see
+         * [publishTogether]).
+         */
+        private suspend fun loadShelves(
+            series: BaseItem,
+            remoteTrailers: List<Trailer>,
+            local: Deferred<List<Trailer>>?,
+        ) {
+            delay(PAGE_SETTLE_MS)
+            val scope = viewModelScope
+            local?.start()
+            val people = scope.loadAsync("people") { peopleFavorites.getPeopleFor(series) }
+            val extras = scope.loadAsync("extras") { extrasService.getExtras(series.id) }
+            val similar =
+                if (state.value.similar.isEmpty()) {
+                    scope.loadAsync("similar") {
+                        api.libraryApi
+                            .getSimilarItems(
+                                GetSimilarItemsRequest(
+                                    userId = serverRepository.currentUser?.id,
+                                    itemId = seriesId,
+                                    fields = ItemRowFields,
+                                    limit = 25,
+                                ),
+                            ).content.items
+                            .map { BaseItem(it, true) }
                     }
+                } else {
+                    null
+                }
+            val discovered = scope.loadAsync("discover") { seerrService.similar(series).orEmpty() }
+            publishTogether(scope, listOfNotNull(local, people, extras, similar, discovered)) {
+                val localNow = local?.ifDone()
+                val peopleNow = people.ifDone()
+                val extrasNow = extras.ifDone()
+                val similarNow = similar?.ifDone()
+                val discoveredNow = discovered.ifDone()
+                _state.update { s ->
+                    s.copy(
+                        people = peopleNow ?: s.people,
+                        extras = extrasNow ?: s.extras,
+                        similar = similarNow ?: s.similar,
+                        discovered = discoveredNow ?: s.discovered,
+                        trailers = localNow?.let { mergeTrailers(s.trailers, it, remoteTrailers) } ?: s.trailers,
+                        trailersPending = local != null && localNow == null,
+                    )
                 }
             }
-            state.value.series.successValue?.let { item ->
-                viewModelScope.launchDefault { backdropService.submit(item) }
+        }
+
+        /**
+         * All the trailers, waiting for the show's own ones if they are still loading (the trailer
+         * button pressed before they arrived).
+         */
+        suspend fun awaitTrailers(): List<Trailer> {
+            val local = localTrailers?.await().orEmpty()
+            val current = state.value.trailers
+            return mergeTrailers(current, local, current.filterNot { it is LocalTrailer })
+        }
+
+        /**
+         * Called each time the show page (once loaded) resumes. The first time it has just
+         * loaded, so only the theme song starts. Later (back from playing) next up, the season on
+         * show and the backdrop are refreshed, as progress may have changed.
+         */
+        fun onResumePage() {
+            val first = pageResumes++ == 0
+            val series = state.value.series.successValue
+            if (!first) {
+                loadNextUp()
+                // Other seasons' lists may be out of date now; they load again when chosen.
+                episodeCache.keys.retainAll(setOfNotNull(selectedSeasonId))
+                (state.value.episodes as? EpisodeList.Success)?.let { eps ->
+                    viewModelScope.launchIO {
+                        try {
+                            eps.episodes.refresh()
+                            // Only if that season is still on show: another chosen meanwhile
+                            // keeps its own row.
+                            _state.update {
+                                if ((it.episodes as? EpisodeList.Success)?.seasonId == eps.seasonId) {
+                                    it.copy(episodes = eps.copy())
+                                } else {
+                                    it
+                                }
+                            }
+                        } catch (ex: Exception) {
+                            Timber.w(ex, "Error refreshing episodes")
+                        }
+                    }
+                }
+                series?.let { item -> viewModelScope.launchDefault { backdropService.submit(item) } }
+            }
+            if (series != null) {
                 viewModelScope.launchDefault {
                     themeSongPlayer.playThemeFor(seriesId)
                 }
             }
+        }
+
+        /**
+         * Called each time the page resumes. The first time the seasons have only just loaded,
+         * so nothing is done; later the seasons are refreshed (watched marks may have changed).
+         */
+        fun onResume() {
+            if (resumes++ == 0 || !shown) return
+            refresh()
         }
 
         fun refresh() {
@@ -386,15 +601,12 @@ class SeriesViewModel
             themeSongPlayer.stop()
         }
 
-        private fun getSeasons(
-            series: BaseItem,
-            seasonNum: Int?,
-        ): Deferred<List<BaseItem?>> =
+        private fun getSeasons(seasonNum: Int?): Deferred<List<BaseItem?>> =
             viewModelScope.async(WholphinDispatchers.IO) {
-                Timber.v("getSeasons for %s", series.id)
+                Timber.v("getSeasons for %s", seriesId)
                 val request =
                     GetItemsRequest(
-                        parentId = series.id,
+                        parentId = seriesId,
                         recursive = false,
                         includeItemTypes = listOf(BaseItemKind.SEASON),
                         sortBy = listOf(ItemSortBy.INDEX_NUMBER),
@@ -527,7 +739,7 @@ class SeriesViewModel
                         _state.update { it.copy(people = people) }
                     }
                     viewModelScope.launchIO {
-                        val seasons = getSeasons(series, null).await()
+                        val seasons = getSeasons(null).await()
                         _state.update { it.copy(seasons = seasons) }
                     }
                 } catch (ex: Exception) {
@@ -714,8 +926,8 @@ class SeriesViewModel
                     if (item.type == BaseItemKind.SERIES) {
                         navigationManager.goBack()
                     } else if (seriesPageType == SeriesPageType.DETAILS) {
-                        state.value.series.successValue?.let { series ->
-                            val seasons = getSeasons(series, null).await()
+                        if (state.value.series.successValue != null) {
+                            val seasons = getSeasons(null).await()
                             if (seasons.isEmpty()) {
                                 navigationManager.goBack()
                             } else {
@@ -772,6 +984,29 @@ class SeriesViewModel
             appPreferences: AppPreferences,
         ): Boolean = mediaManagementService.canDelete(item, appPreferences)
     }
+
+/** How long a show page waits for its next-up episode before opening without it. */
+private const val NEXT_UP_WAIT_MS = 400L
+
+/**
+ * Glassfin: the season a show page opens on: the asked-for episode's (opened from Continue
+ * Watching or search), else the next-up episode's, else the first.
+ */
+internal fun initialSeasonIndex(
+    seasons: List<BaseItem?>,
+    asked: SeasonEpisodeIds?,
+    nextUp: BaseItem?,
+): Int {
+    if (asked != null) {
+        val byId = seasons.indexOfFirst { it != null && it.id == asked.seasonId }
+        if (byId >= 0) return byId
+        val byNumber =
+            asked.seasonNumber?.let { n -> seasons.indexOfFirst { it != null && it.indexNumber == n } } ?: -1
+        if (byNumber >= 0) return byNumber
+    }
+    val target = nextUp?.data?.seasonId ?: return 0
+    return seasons.indexOfFirst { it != null && it.id == target }.coerceAtLeast(0)
+}
 
 sealed interface EpisodeList {
     data object Loading : EpisodeList
@@ -965,4 +1200,8 @@ data class SeriesState(
     val discovered: List<DiscoverItem> = emptyList(),
     val discoverSeries: DiscoverItem? = null,
     val chosenStreams: ChosenStreams? = null,
+    /** The show has trailer files of its own that are still loading. */
+    val trailersPending: Boolean = false,
+    /** Glassfin: the season the show page opens on. */
+    val initialSeasonIndex: Int = 0,
 )

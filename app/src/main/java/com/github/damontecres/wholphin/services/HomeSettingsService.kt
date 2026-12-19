@@ -15,6 +15,7 @@ import com.github.damontecres.wholphin.preferences.DefaultUserConfiguration
 import com.github.damontecres.wholphin.ui.AspectRatio
 import com.github.damontecres.wholphin.ui.Cards
 import com.github.damontecres.wholphin.ui.formatTypeName
+import com.github.damontecres.wholphin.ui.main.settings.Library
 import com.github.damontecres.wholphin.ui.toServerString
 import com.github.damontecres.wholphin.ui.util.ResArgStringProvider
 import com.github.damontecres.wholphin.ui.util.ResProviderStringProvider
@@ -22,6 +23,10 @@ import com.github.damontecres.wholphin.ui.util.ResStringProvider
 import com.github.damontecres.wholphin.ui.util.StringProvider
 import com.github.damontecres.wholphin.ui.util.StringStringProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -170,13 +175,20 @@ class HomeSettingsService
                 null
             }
 
+        /**
+         * Loads the settings from [source] and resolves their rows
+         *
+         * @param pluginInstalled whether the server plugin is installed, if still being checked;
+         * otherwise the last known answer is used
+         */
         suspend fun fetchSettingsFor(
             userId: UUID,
             source: HomePageSettingsSource,
+            pluginInstalled: Deferred<Boolean>? = null,
         ): HomePageResolvedSettings? {
             val (resolvedSource, settings) =
                 when (source) {
-                    HomePageSettingsSource.UNSET -> loadInOrder(userId)
+                    HomePageSettingsSource.UNSET -> loadInOrder(userId, pluginInstalled)
                     HomePageSettingsSource.LOCAL -> source to loadFromLocal(userId)
                     HomePageSettingsSource.SERVER_PROFILE -> source to loadFromServer(userId)
                     HomePageSettingsSource.PLUGIN -> source to serverPluginApi.fetchHomePageSettings()
@@ -190,13 +202,45 @@ class HomeSettingsService
                 settings != null,
             )
             return settings?.let {
-                val resolvedRows =
-                    settings.rows.mapIndexed { index, config ->
-                        resolve(index, config)
-                    }
+                val resolvedRows = resolveRows(userId, settings.rows)
                 HomePageResolvedSettings(userId, resolvedSource, resolvedRows)
             }
         }
+
+        /**
+         * Resolves every row at once. Library names come from the user's library list (one shared
+         * request); only rows built on something other than a library ask the server for its name.
+         */
+        private suspend fun resolveRows(
+            userId: UUID?,
+            rows: List<HomeRowConfig>,
+        ): List<HomeRowConfigDisplay> =
+            coroutineScope {
+                val libraryNames =
+                    if (userId != null && rows.any { it.parentIdForName != null }) {
+                        libraryNames(userId)
+                    } else {
+                        emptyMap()
+                    }
+                rows
+                    .mapIndexed { index, config ->
+                        async { resolve(index, config, libraryNames) }
+                    }.awaitAll()
+            }
+
+        private suspend fun libraryNames(userId: UUID): Map<UUID, String> =
+            try {
+                val tvAccess = serverRepository.currentUserDto?.takeIf { it.id == userId }?.tvAccess ?: false
+                navDrawerService
+                    .getAllUserLibraries(userId, tvAccess)
+                    .filter { it.name.isNotBlank() }
+                    .associate { it.itemId to it.name }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.w(ex, "Could not get libraries for row names")
+                emptyMap()
+            }
 
         /**
          * Loads [HomePageSettings] into [currentSettings]
@@ -204,14 +248,19 @@ class HomeSettingsService
          * First checks locally, then on the server, and finally creates a default if needed
          *
          * Does not persist either the server nor default
+         *
+         * @param pluginInstalled whether the server plugin is installed, if still being checked
          */
-        suspend fun loadCurrentSettings(user: JellyfinUser) {
+        suspend fun loadCurrentSettings(
+            user: JellyfinUser,
+            pluginInstalled: Deferred<Boolean>? = null,
+        ) {
             currentSettings.update { HomePageResolvedSettings.EMPTY }
 
             Timber.v("Getting setting for %s", user.id)
             val settings =
                 try {
-                    fetchSettingsFor(user.id, user.config.homeSettingsSource)
+                    fetchSettingsFor(user.id, user.config.homeSettingsSource, pluginInstalled)
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
@@ -226,7 +275,10 @@ class HomeSettingsService
         /**
          * Tries to load settings from local->server->plugin
          */
-        private suspend fun loadInOrder(userId: UUID): Pair<HomePageSettingsSource, HomePageSettings?> {
+        private suspend fun loadInOrder(
+            userId: UUID,
+            pluginInstalled: Deferred<Boolean>?,
+        ): Pair<HomePageSettingsSource, HomePageSettings?> {
             Timber.v("loadInOrder: local")
             var settings =
                 HomePageSettingsSource.LOCAL to
@@ -243,7 +295,11 @@ class HomeSettingsService
                     }
             }
 
-            if (settings.second == null && serverRepository.serverPluginInstalled.value) {
+            // The plugin check is only waited for here, when the plugin would be asked
+            val askPlugin =
+                settings.second == null &&
+                    (pluginInstalled?.await() ?: serverRepository.serverPluginInstalled.value)
+            if (askPlugin) {
                 Timber.v("loadInOrder: plugin")
                 settings = HomePageSettingsSource.PLUGIN to
                     tryLoad {
@@ -260,10 +316,7 @@ class HomeSettingsService
             source: HomePageSettingsSource,
             settings: HomePageSettings,
         ) {
-            val resolvedRows =
-                settings.rows.mapIndexed { index, config ->
-                    resolve(index, config)
-                }
+            val resolvedRows = resolveRows(serverRepository.currentUser?.id, settings.rows)
             currentSettings.update { it.copy(rows = resolvedRows) }
             serverRepository.currentUser?.let { user ->
                 val toSave = user.updateConfig { it.copy(homeSettingsSource = source) }
@@ -287,6 +340,7 @@ class HomeSettingsService
 
             val includedIds =
                 libraries
+                    .filter { it.hasLatestRow() }
                     .mapIndexed { index, library ->
                         val parentId = library.itemId
                         val title = getRecentlyAddedTitle(library.name)
@@ -411,7 +465,7 @@ class HomeSettingsService
                                     }
                                 }
                             if (sectionType == HomeSectionType.LATEST_MEDIA) {
-                                libraries.map { library ->
+                                libraries.filter { it.hasLatestRow() }.map { library ->
                                     val viewOptions =
                                         viewOptionsForCollectionType(library.collectionType)
                                     HomeRowConfigDisplay(
@@ -442,14 +496,17 @@ class HomeSettingsService
 
         /**
          * Converts a [HomeRowConfig] into [HomeRowConfigDisplay] for UI purposes
+         *
+         * @param libraryNames names of the user's libraries by ID, used instead of asking the server
          */
         suspend fun resolve(
             id: Int,
             config: HomeRowConfig,
+            libraryNames: Map<UUID, String> = emptyMap(),
         ): HomeRowConfigDisplay =
             when (config) {
                 is HomeRowConfig.ByParent -> {
-                    val name = getItemName(null, config.parentId)
+                    val name = getItemName(null, config.parentId, libraryNames)
                     HomeRowConfigDisplay(
                         id,
                         name,
@@ -474,7 +531,7 @@ class HomeSettingsService
                 }
 
                 is HomeRowConfig.Genres -> {
-                    val title = getItemName(R.string.genres_in, config.parentId)
+                    val title = getItemName(R.string.genres_in, config.parentId, libraryNames)
                     HomeRowConfigDisplay(
                         id,
                         title,
@@ -483,7 +540,7 @@ class HomeSettingsService
                 }
 
                 is HomeRowConfig.Studios -> {
-                    val title = getItemName(R.string.studios_in, config.parentId)
+                    val title = getItemName(R.string.studios_in, config.parentId, libraryNames)
                     HomeRowConfigDisplay(
                         id,
                         title,
@@ -504,7 +561,7 @@ class HomeSettingsService
                 }
 
                 is HomeRowConfig.RecentlyAdded -> {
-                    val title = getItemName(R.string.recently_added_in, config.parentId)
+                    val title = getItemName(R.string.recently_added_in, config.parentId, libraryNames)
                     HomeRowConfigDisplay(
                         id,
                         title,
@@ -513,7 +570,7 @@ class HomeSettingsService
                 }
 
                 is HomeRowConfig.RecentlyReleased -> {
-                    val title = getItemName(R.string.recently_released_in, config.parentId)
+                    val title = getItemName(R.string.recently_released_in, config.parentId, libraryNames)
                     HomeRowConfigDisplay(
                         id,
                         title,
@@ -555,7 +612,7 @@ class HomeSettingsService
                 }
 
                 is HomeRowConfig.Suggestions -> {
-                    val title = getItemName(R.string.suggestions_for, config.parentId)
+                    val title = getItemName(R.string.suggestions_for, config.parentId, libraryNames)
                     HomeRowConfigDisplay(
                         id = id,
                         title = title,
@@ -575,21 +632,26 @@ class HomeSettingsService
         private suspend fun getItemName(
             @StringRes stringRes: Int?,
             itemId: UUID,
+            libraryNames: Map<UUID, String>,
             default: StringProvider = StringStringProvider(""),
         ): StringProvider =
             try {
-                api.userLibraryApi
-                    .getItem(
-                        userId = serverRepository.currentUser?.id,
-                        itemId = itemId,
-                    ).content.name
-                    ?.let {
-                        if (stringRes == null) {
-                            StringStringProvider(it)
-                        } else {
-                            ResArgStringProvider(stringRes, it)
-                        }
-                    } ?: default
+                val name =
+                    libraryNames[itemId]
+                        ?: api.userLibraryApi
+                            .getItem(
+                                userId = serverRepository.currentUser?.id,
+                                itemId = itemId,
+                            ).content.name
+                name?.let {
+                    if (stringRes == null) {
+                        StringStringProvider(it)
+                    } else {
+                        ResArgStringProvider(stringRes, it)
+                    }
+                } ?: default
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Timber.e(ex, "Could not get name for %s", itemId)
                 ResStringProvider(R.string.unknown)
@@ -660,6 +722,25 @@ class UnsupportedHomeSettingsVersionException(
     val unsupportedVersion: Int?,
     val maxSupportedVersion: Int = SUPPORTED_HOME_PAGE_SETTINGS_VERSION,
 ) : Exception("Unsupported version $unsupportedVersion, max supported is $maxSupportedVersion")
+
+/** The item a row's title is named after (a library, collection or folder), if any. */
+private val HomeRowConfig.parentIdForName: UUID?
+    get() =
+        when (this) {
+            is HomeRowConfig.ByParent -> parentId
+            is HomeRowConfig.Genres -> parentId
+            is HomeRowConfig.Studios -> parentId
+            is HomeRowConfig.RecentlyAdded -> parentId
+            is HomeRowConfig.RecentlyReleased -> parentId
+            is HomeRowConfig.Suggestions -> parentId
+            else -> null
+        }
+
+/**
+ * Whether a library gets a "Recently added in" row by default. Jellyfin's latest-items call
+ * returns nothing for collections, so their row would always be empty.
+ */
+private fun Library.hasLatestRow(): Boolean = collectionType != CollectionType.BOXSETS
 
 fun getRecentlyAddedTitle(name: String?): StringProvider =
     name?.let { ResArgStringProvider(R.string.recently_added_in, it) }

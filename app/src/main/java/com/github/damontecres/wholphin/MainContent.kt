@@ -4,8 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -15,11 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
@@ -34,11 +30,14 @@ import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.ScreensaverService
 import com.github.damontecres.wholphin.services.SetupDestination
 import com.github.damontecres.wholphin.ui.components.AppScreensaver
+import com.github.damontecres.wholphin.ui.components.DelayedLoadingPage
+import com.github.damontecres.wholphin.ui.glass.PageFades
 import com.github.damontecres.wholphin.ui.nav.ApplicationContent
 import com.github.damontecres.wholphin.ui.setup.SwitchServerContent
 import com.github.damontecres.wholphin.ui.setup.SwitchUserContent
 import com.github.damontecres.wholphin.ui.util.InterfaceCustomization
 import com.github.damontecres.wholphin.ui.util.LocalInterfaceCustomization
+import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
 fun MainContent(
@@ -65,6 +64,7 @@ fun MainContent(
         val interfaceCustomization =
             remember(userPreferences.appPreferences) { InterfaceCustomization(userPreferences.appPreferences) }
         CompositionLocalProvider(LocalInterfaceCustomization provides interfaceCustomization) {
+            val pageFades = remember { PageFades() }
             NavDisplay(
                 backStack = backStack,
                 onBack = { backStack.removeLastOrNull() },
@@ -72,24 +72,17 @@ fun MainContent(
                     listOf(
                         rememberSaveableStateHolderNavEntryDecorator(),
                         rememberViewModelStoreNavEntryDecorator(),
+                        remember(pageFades) { pageFades.decorator() },
                     ),
-                // Glassfin: the Apple TV app's 300 ms one-sided crossfade.
-                transitionSpec = { com.github.damontecres.wholphin.ui.glass.GlassTransitions.push },
-                popTransitionSpec = { com.github.damontecres.wholphin.ui.glass.GlassTransitions.pop },
+                // Glassfin: the Apple TV app's 300 ms one-sided crossfade, drawn by each page.
+                transitionSpec = { pageFades.push() },
+                popTransitionSpec = { pageFades.pop() },
                 entryProvider = { key ->
                     key as SetupDestination
                     NavEntry(key) {
                         when (key) {
                             SetupDestination.Loading -> {
-                                Box(
-                                    modifier = Modifier.size(200.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = MaterialTheme.colorScheme.border,
-                                        modifier = Modifier.align(Alignment.Center),
-                                    )
-                                }
+                                StartingPage()
                             }
 
                             SetupDestination.ServerList -> {
@@ -126,15 +119,7 @@ fun MainContent(
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {
-                                    Box(
-                                        modifier = Modifier.size(200.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = MaterialTheme.colorScheme.border,
-                                            modifier = Modifier.align(Alignment.Center),
-                                        )
-                                    }
+                                    StartingPage()
                                 }
                             }
                         }
@@ -168,4 +153,17 @@ fun MainContent(
             }
         }
     }
+}
+
+/**
+ * Glassfin: while Glassfin starts or signs in, the window's black, as tvOS shows on a quick start;
+ * the centred glass spinner only if it takes a while.
+ */
+@Composable
+private fun StartingPage() {
+    DelayedLoadingPage(
+        modifier = Modifier.fillMaxSize(),
+        focusEnabled = false,
+        delay = 400.milliseconds,
+    )
 }

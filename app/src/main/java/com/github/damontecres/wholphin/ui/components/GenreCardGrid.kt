@@ -52,13 +52,11 @@ import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
-import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.request.GetGenresRequest
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import timber.log.Timber
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.hours
 
 @HiltViewModel(assistedFactory = GenreViewModel.Factory::class)
@@ -177,8 +175,34 @@ private val genreCache by lazy {
     }
 }
 
+/** How many random titles each genre fetches, so neighbouring genres can show different art. */
+internal const val GENRE_ART_CANDIDATES = 6
+
 /**
- * Create a mapping from genre IDs to image URLs using random items within each genre
+ * One candidate per list, each a title no other list has taken where possible (otherwise the
+ * list's first), so genres sharing titles (Animation and Comedy in a small library, say) don't
+ * show the same picture side by side. Lists with fewer candidates choose first, so a genre with
+ * one title keeps it. Null for an empty list; results are in the lists' order.
+ */
+internal fun <T, K> pickDistinct(
+    candidates: List<List<T>>,
+    key: (T) -> K,
+): List<T?> {
+    val used = HashSet<K>()
+    val picks = arrayOfNulls<Any?>(candidates.size)
+    candidates.indices.sortedBy { candidates[it].size }.forEach { i ->
+        val list = candidates[i]
+        val pick = list.firstOrNull { key(it) !in used } ?: list.firstOrNull()
+        pick?.let { used.add(key(it)) }
+        picks[i] = pick
+    }
+    @Suppress("UNCHECKED_CAST")
+    return picks.toList() as List<T?>
+}
+
+/**
+ * Create a mapping from genre IDs to image URLs using random items within each genre, each
+ * genre's art a different title where the library allows
  */
 suspend fun getGenreImageMap(
     api: ApiClient,
@@ -198,13 +222,12 @@ suspend fun getGenreImageMap(
             return it
         }
     }
-    val genreToUrl = ConcurrentHashMap<UUID, String?>()
     val semaphore = Semaphore(4)
-    genres
-        .map { genreId ->
-            scope.async(WholphinDispatchers.IO) {
-                semaphore.withPermit {
-                    val item =
+    val candidates =
+        genres
+            .map { genreId ->
+                scope.async(WholphinDispatchers.IO) {
+                    semaphore.withPermit {
                         GetItemsRequestHandler
                             .execute(
                                 api,
@@ -212,9 +235,8 @@ suspend fun getGenreImageMap(
                                     userId = userId,
                                     parentId = parentId,
                                     recursive = true,
-                                    limit = 1,
+                                    limit = GENRE_ART_CANDIDATES,
                                     sortBy = listOf(ItemSortBy.RANDOM),
-                                    fields = listOf(ItemFields.GENRES),
                                     imageTypes = listOf(ImageType.BACKDROP),
                                     imageTypeLimit = 1,
                                     includeItemTypes = includeItemTypes,
@@ -222,23 +244,25 @@ suspend fun getGenreImageMap(
                                     enableTotalRecordCount = false,
                                 ),
                             ).content.items
-                            .firstOrNull()
-                    if (item != null) {
-                        genreToUrl[genreId] =
-                            imageUrlService.getItemImageUrl(
-                                itemId = item.id,
-                                itemType = item.type,
-                                seriesId = null,
-                                useSeriesForPrimary = true,
-                                imageType = ImageType.BACKDROP,
-                                imageTags = item.imageTags.orEmpty(),
-                                fillWidth = cardWidthPx,
-                                backdropTags = item.backdropImageTags.orEmpty(),
-                            )
                     }
                 }
-            }
-        }.awaitAll()
+            }.awaitAll()
+    val genreToUrl = HashMap<UUID, String?>()
+    pickDistinct(candidates) { it.id }.forEachIndexed { index, item ->
+        if (item != null) {
+            genreToUrl[genres[index]] =
+                imageUrlService.getItemImageUrl(
+                    itemId = item.id,
+                    itemType = item.type,
+                    seriesId = null,
+                    useSeriesForPrimary = true,
+                    imageType = ImageType.BACKDROP,
+                    imageTags = item.imageTags.orEmpty(),
+                    fillWidth = cardWidthPx,
+                    backdropTags = item.backdropImageTags.orEmpty(),
+                )
+        }
+    }
     genreCache.put(key, genreToUrl)
     return genreToUrl
 }

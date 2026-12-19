@@ -51,6 +51,7 @@ import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
 import io.mockk.verifyOrder
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -72,6 +73,7 @@ import org.jellyfin.sdk.model.api.MediaSegmentDto
 import org.jellyfin.sdk.model.api.MediaSegmentDtoQueryResult
 import org.jellyfin.sdk.model.api.MediaSegmentType
 import org.jellyfin.sdk.model.api.MediaStreamType
+import org.jellyfin.sdk.model.api.PlaybackErrorCode
 import org.jellyfin.sdk.model.api.PlaybackInfoResponse
 import org.jellyfin.sdk.model.extensions.inWholeTicks
 import org.jellyfin.sdk.model.extensions.ticks
@@ -82,6 +84,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -213,6 +216,8 @@ class PlaybackViewModelTests {
         } returns emptyList()
         coEvery { mockPlayerFactory.createVideoPlayer(any(), any()) } returns
             PlayerCreation(mockPlayer)
+        // A loaded item, so that the end of playback counts
+        every { mockPlayer.mediaItemCount } returns 1
         every { mockPlayerFactory.createMediaSession(any()) } returns mockk(relaxed = true)
 
         coEvery {
@@ -912,5 +917,180 @@ class PlaybackViewModelTests {
             } finally {
                 viewModel.segmentJob?.cancel()
             }
+        }
+
+    @Test
+    fun `A PlaybackInfo error shows instead of playing`() =
+        runTest(testDispatcher) {
+            setupPreferences { cinemaMode = false }
+            coEvery { mockUserLibraryApi.getItem(movie.id) } returns successResponse(movie)
+            coEvery { mockMediaInfoApi.getPostedPlaybackInfo(any(), any()) } returns
+                successResponse(
+                    PlaybackInfoResponse(
+                        mediaSources = emptyList(),
+                        playSessionId = null,
+                        errorCode = PlaybackErrorCode.NO_COMPATIBLE_STREAM,
+                    ),
+                )
+
+            val viewModel = createViewModel(Destination.Playback(movie.id, 0L))
+            // What an empty player reports once prepared: it must not count as the end
+            every { mockPlayer.mediaItemCount } returns 0
+            viewModel.onPlaybackStateChanged(Player.STATE_ENDED)
+            testScheduler.advanceUntilIdle()
+
+            verify(exactly = 0) { mockPlayer.prepare() }
+            verify(exactly = 0) { mockPlayer.play() }
+            verify(exactly = 0) { mockPlayer.setMediaItem(any(), any<Long>()) }
+            verify { mockPlayer.stop() }
+            verify(exactly = 0) { mockNavigationManager.goBack() }
+            Assert.assertTrue(viewModel.state.value.loading is LoadingState.Error)
+        }
+
+    @Test
+    fun `A PlaybackInfo request that fails shows an error instead of playing`() =
+        runTest(testDispatcher) {
+            setupPreferences { cinemaMode = false }
+            coEvery { mockUserLibraryApi.getItem(movie.id) } returns successResponse(movie)
+            coEvery { mockMediaInfoApi.getPostedPlaybackInfo(any(), any()) } throws IOException("unreachable")
+
+            val viewModel = createViewModel(Destination.Playback(movie.id, 0L))
+
+            verify(exactly = 0) { mockPlayer.prepare() }
+            verify(exactly = 0) { mockPlayer.play() }
+            verify(exactly = 0) { mockNavigationManager.goBack() }
+            val loading = viewModel.state.value.loading
+            Assert.assertTrue(loading is LoadingState.Error)
+            Assert.assertTrue((loading as LoadingState.Error).exception is IOException)
+        }
+
+    @Test
+    fun `STATE_ENDED with nothing loaded does nothing`() =
+        runTest(testDispatcher) {
+            setupForPlaylist()
+            setupPreferences {
+                showNextUpWhen = ShowNextUpWhen.END_OF_PLAYBACK
+            }
+
+            val viewModel = createViewModel(Destination.PlaybackList(playlist.id))
+            every { mockPlayer.mediaItemCount } returns 0
+            viewModel.onPlaybackStateChanged(Player.STATE_ENDED)
+            testScheduler.advanceUntilIdle()
+
+            viewModel.state.value.also { state ->
+                Assert.assertNull(state.nextUp)
+                Assert.assertEquals(0, state.playlistIndex)
+            }
+            verify(exactly = 0) { mockNavigationManager.goBack() }
+            verify(exactly = 1) { mockPlayer.setMediaItem(any(), any<Long>()) }
+        }
+
+    @Test
+    fun `What comes next is fetched once playback is under way`() =
+        runTest(testDispatcher) {
+            setupPreferences { cinemaMode = false }
+            coEvery { mockUserLibraryApi.getItem(movie.id) } returns successResponse(movie)
+            coEvery { mockPlaylistCreator.createFrom(movie, any(), any(), any(), any(), any()) } returns
+                PlaylistCreationResult.Success(Playlist.fromMedia(listOf(BaseItem(movie), BaseItem(movie2))))
+
+            val viewModel = createViewModel(Destination.Playback(movie.id, 0L))
+            coVerify(exactly = 0) { mockPlaylistCreator.createFrom(any(), any(), any(), any(), any(), any()) }
+
+            viewModel.onIsPlayingChanged(true)
+            testScheduler.advanceTimeBy(2.seconds)
+            testScheduler.runCurrent()
+            coVerify(exactly = 0) { mockPlaylistCreator.createFrom(any(), any(), any(), any(), any(), any()) }
+
+            testScheduler.advanceTimeBy(1.5.seconds)
+            testScheduler.runCurrent()
+            coVerify(exactly = 1) { mockPlaylistCreator.createFrom(movie, any(), any(), any(), any(), any()) }
+            Assert.assertEquals(2, viewModel.state.value.playlist.items.size)
+            viewModel.onIsPlayingChanged(false)
+            testScheduler.advanceUntilIdle()
+        }
+
+    @Test
+    fun `An intro that ends before the queue is fetched still leads to the film`() =
+        runTest(testDispatcher) {
+            setupPreferences {
+                cinemaMode = true
+                showNextUpWhen = ShowNextUpWhen.NEXT_UP_NEVER
+                autoPlayNext = false
+            }
+            coEvery { mockUserLibraryApi.getItem(movie.id) } returns successResponse(movie)
+            coEvery { mockUserLibraryApi.getIntros(movie.id, any()) } returns
+                successQueryResult(listOf(intro))
+            coEvery { mockPlaylistCreator.createFrom(movie, any(), any(), any(), any(), any()) } returns
+                PlaylistCreationResult.Success(Playlist.fromMedia(listOf(BaseItem(movie))))
+
+            val viewModel = createViewModel(Destination.Playback(movie.id, 0L))
+            viewModel.onPlaybackStateChanged(Player.STATE_ENDED)
+            testScheduler.advanceUntilIdle()
+
+            verify(exactly = 0) { mockNavigationManager.goBack() }
+            val mediaItems = mutableListOf<MediaItem>()
+            verify(exactly = 2) {
+                mockPlayer.setMediaItem(withArg { mediaItems.add(it) }, any<Long>())
+            }
+            Assert.assertEquals(intro.id.toString(), mediaItems[0].mediaId)
+            Assert.assertEquals(movie.id.toString(), mediaItems[1].mediaId)
+        }
+
+    @Test
+    fun `The next item is got ready while Up Next shows`() =
+        runTest(testDispatcher) {
+            setupForPlaylist()
+            setupPreferences {
+                showNextUpWhen = ShowNextUpWhen.END_OF_PLAYBACK
+            }
+            coEvery { mockUserLibraryApi.getItem(movie2.id) } returns successResponse(movie2)
+
+            val viewModel = createViewModel(Destination.PlaybackList(playlist.id))
+            viewModel.onPlaybackStateChanged(Player.STATE_ENDED)
+            testScheduler.advanceUntilIdle()
+
+            Assert.assertEquals(movie2, viewModel.state.value.nextUp?.data)
+            coVerify(exactly = 1) { mockUserLibraryApi.getItem(movie2.id) }
+            coVerify(exactly = 1) { mockMediaInfoApi.getPostedPlaybackInfo(movie2.id, any()) }
+
+            viewModel.playNextUp()
+            testScheduler.advanceUntilIdle()
+
+            // The answer asked for ahead is the one played
+            coVerify(exactly = 1) { mockMediaInfoApi.getPostedPlaybackInfo(movie2.id, any()) }
+            val mediaItems = mutableListOf<MediaItem>()
+            verify(exactly = 2) {
+                mockPlayer.setMediaItem(withArg { mediaItems.add(it) }, any<Long>())
+            }
+            Assert.assertEquals(movie2.id.toString(), mediaItems[1].mediaId)
+        }
+
+    @Test
+    fun `A player let go of while the item loads is not started`() =
+        runTest(testDispatcher) {
+            setupPreferences { cinemaMode = false }
+            coEvery { mockUserLibraryApi.getItem(movie.id) } returns successResponse(movie)
+            val answer = CompletableDeferred<Unit>()
+            coEvery { mockMediaInfoApi.getPostedPlaybackInfo(any(), any()) } coAnswers {
+                answer.await()
+                successResponse(
+                    PlaybackInfoResponse(
+                        mediaSources = listOf(mediaSource),
+                        playSessionId = playSessionId,
+                    ),
+                )
+            }
+
+            val viewModel = create(Destination.Playback(movie.id, 0L))
+            testScheduler.advanceUntilIdle()
+            // The page is left (or the app sent to the background) while the server is asked
+            viewModel.release()
+            answer.complete(Unit)
+            testScheduler.advanceUntilIdle()
+            viewModel.initJob.join()
+
+            verify(exactly = 1) { mockPlayer.release() }
+            verify(exactly = 0) { mockPlayer.prepare() }
+            verify(exactly = 0) { mockPlayer.play() }
         }
 }

@@ -8,10 +8,14 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.createGenreDestination
 import com.github.damontecres.wholphin.services.ImageUrlService
 import com.github.damontecres.wholphin.services.NavDrawerService
+import com.github.damontecres.wholphin.ui.components.GENRE_ART_CANDIDATES
+import com.github.damontecres.wholphin.ui.components.pickDistinct
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.nav.Destination
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.UUID
+import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,6 +26,7 @@ import kotlinx.coroutines.flow.first
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.genresApi
 import org.jellyfin.sdk.api.client.extensions.itemsApi
+import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
@@ -30,8 +35,6 @@ import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import timber.log.Timber
-import java.util.UUID
-import javax.inject.Inject
 
 /** A Browse tile: a 2:3 picture with its name inside it, as tvOS 26's. */
 data class BrowseTile(
@@ -190,11 +193,16 @@ class SearchBrowseViewModel
                                     .take(GENRES_EACH)
                             // Own lookup, not getGenreImageMap: that one caches per library, so a
                             // map of just these genres would leave the library's Genres page blank.
+                            val art =
+                                pickDistinct(
+                                    picked
+                                        .map { g -> viewModelScope.async { genreArt(userId, lib.itemId, kind, g.id) } }
+                                        .awaitAll(),
+                                ) { it.id }
                             val urls =
-                                picked
-                                    .map { g -> viewModelScope.async { g.id to genreArt(userId, lib.itemId, kind, g.id) } }
-                                    .awaitAll()
-                                    .toMap()
+                                picked.indices.associate { i ->
+                                    picked[i].id to art[i]?.let { backdrop(it.id, it.backdropImageTags?.firstOrNull()) }
+                                }
                             picked.map { g ->
                                 BrowseTile(
                                     key = "genre_${lib.itemId}_${g.id}",
@@ -225,13 +233,13 @@ class SearchBrowseViewModel
             }
         }
 
-        /** A random backdrop from the genre's titles in this library. */
+        /** A few random titles with backdrops from the genre in this library, for its art. */
         private suspend fun genreArt(
             userId: UUID?,
             parentId: UUID,
             kind: BaseItemKind,
             genreId: UUID,
-        ): String? =
+        ): List<BaseItemDto> =
             try {
                 api.itemsApi
                     .getItems(
@@ -244,17 +252,15 @@ class SearchBrowseViewModel
                             sortBy = listOf(ItemSortBy.RANDOM),
                             imageTypes = listOf(ImageType.BACKDROP),
                             imageTypeLimit = 1,
-                            limit = 1,
+                            limit = GENRE_ART_CANDIDATES,
                             enableTotalRecordCount = false,
                         ),
                     ).content.items
-                    .firstOrNull()
-                    ?.let { backdrop(it.id, it.backdropImageTags?.firstOrNull()) }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
                 Timber.w(ex, "Genre art")
-                null
+                emptyList()
             }
 
         private fun backdrop(

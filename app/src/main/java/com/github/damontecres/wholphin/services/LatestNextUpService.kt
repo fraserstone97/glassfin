@@ -9,8 +9,10 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.ui.SlimItemFields
 import com.github.damontecres.wholphin.util.LocalDateTimeSerializer
 import com.github.damontecres.wholphin.util.WholphinDispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -66,11 +68,11 @@ class LatestNextUpService
                 )
             val items =
                 api.itemsApi
-                    .getResumeItems(request)
+                    .getResumeItems(request.copy(limit = limit + ONE_PER_SHOW_SPARE))
                     .content
                     .items
                     .map { BaseItem(it, useSeriesForPrimary) }
-            return items
+            return onePerShow(items) { it }.take(limit)
         }
 
         /**
@@ -83,8 +85,39 @@ class LatestNextUpService
             enableResumable: Boolean,
             maxDays: Int,
             useSeriesForPrimary: Boolean = true,
+        ): List<BaseItem> =
+            coroutineScope {
+                // The removed-series list is read alongside the Next Up request
+                val removed = async { getRemovedFromNextUp(userId) }
+                val nextUp =
+                    fetchNextUp(userId, limit, enableRewatching, enableResumable, maxDays, useSeriesForPrimary)
+                val removedSeries = removed.await()
+                nextUp.filter {
+                    val seriesId = it.data.seriesId
+                    if (seriesId != null && seriesId in removedSeries) {
+                        // User has previously removed the series
+                        val lastPlayedDate = it.data.userData?.lastPlayedDate
+                        if (lastPlayedDate != null) {
+                            // If item played it after it was removed, should include it
+                            lastPlayedDate > removedSeries[seriesId]
+                        } else {
+                            // If unknown last played, filter out
+                            false
+                        }
+                    } else {
+                        true
+                    }
+                }
+            }
+
+        private suspend fun fetchNextUp(
+            userId: UUID,
+            limit: Int,
+            enableRewatching: Boolean,
+            enableResumable: Boolean,
+            maxDays: Int,
+            useSeriesForPrimary: Boolean,
         ): List<BaseItem> {
-            val removedSeries = getRemovedFromNextUp(userId)
             val nextUpDateCutoff =
                 maxDays.takeIf { it > 0 }?.let { LocalDateTime.now().minusDays(it.toLong()) }
             val request =
@@ -100,65 +133,69 @@ class LatestNextUpService
                     nextUpDateCutoff = nextUpDateCutoff,
                     enableTotalRecordCount = false,
                 )
-            val nextUp =
-                api.tvShowsApi
-                    .getNextUp(request)
-                    .content
-                    .items
-                    .map { BaseItem(it, useSeriesForPrimary) }
-                    .filter {
-                        val seriesId = it.data.seriesId
-                        if (seriesId != null && seriesId in removedSeries) {
-                            // User has previously removed the series
-                            val lastPlayedDate = it.data.userData?.lastPlayedDate
-                            if (lastPlayedDate != null) {
-                                // If item played it after it was removed, should include it
-                                lastPlayedDate > removedSeries[seriesId]
-                            } else {
-                                // If unknown last played, filter out
-                                false
-                            }
-                        } else {
-                            true
-                        }
-                    }
-
-            return nextUp
+            return api.tvShowsApi
+                .getNextUp(request)
+                .content
+                .items
+                .map { BaseItem(it, useSeriesForPrimary) }
         }
 
         /**
+         * The combined Continue Watching & Next Up items. The resume items, the Next Up items and
+         * when each series was last played are all fetched at the same time.
+         */
+        suspend fun getCombined(
+            userId: UUID,
+            limit: Int,
+            enableRewatching: Boolean,
+            maxDays: Int,
+            useSeriesForPrimary: Boolean = true,
+        ): List<BaseItem> =
+            coroutineScope {
+                val resume = async { getResume(userId, limit, true, useSeriesForPrimary) }
+                val nextUp =
+                    async { getNextUp(userId, limit, enableRewatching, false, maxDays, useSeriesForPrimary) }
+                val seriesLastPlayed = async { datePlayedService.getSeriesLastPlayed(userId) }
+                buildCombined(resume.await(), nextUp.await(), seriesLastPlayed.await())
+            }
+
+        /**
          * Create the combined Continue Watching & Next Up items
+         *
+         * A Next Up item is placed by when its series was last played (or its premiere, if
+         * later). [seriesLastPlayed] answers most series at once; the rest are looked up one by one.
          *
          * @see [DatePlayedService]
          */
         suspend fun buildCombined(
             resume: List<BaseItem>,
             nextUp: List<BaseItem>,
+            seriesLastPlayed: Map<UUID, LocalDateTime>? = null,
         ): List<BaseItem> =
             withContext(WholphinDispatchers.IO) {
                 val start = System.currentTimeMillis()
                 val semaphore = Semaphore(3)
-                val deferred =
+                val nextUpLastPlayed =
                     nextUp
-                        .filter { it.data.seriesId != null }
                         .map { item ->
                             async(WholphinDispatchers.IO) {
-                                try {
-                                    semaphore.withPermit {
-                                        datePlayedService.getLastPlayed(item)
+                                datePlayedService.lastPlayedFrom(seriesLastPlayed, item)
+                                    ?: try {
+                                        semaphore.withPermit {
+                                            datePlayedService.getLastPlayed(item)
+                                        }
+                                    } catch (ex: CancellationException) {
+                                        throw ex
+                                    } catch (ex: Exception) {
+                                        Timber.e(ex, "Error fetching %s", item.id)
+                                        null
                                     }
-                                } catch (ex: Exception) {
-                                    Timber.e(ex, "Error fetching %s", item.id)
-                                    null
-                                }
                             }
-                        }
-
-                val nextUpLastPlayed = deferred.awaitAll()
+                        }.awaitAll()
                 val timestamps = mutableMapOf<UUID, LocalDateTime?>()
-                nextUp.map { it.id }.zip(nextUpLastPlayed).toMap(timestamps)
+                nextUp.forEachIndexed { index, item -> timestamps[item.id] = nextUpLastPlayed[index] }
                 resume.forEach { timestamps[it.id] = it.data.userData?.lastPlayedDate }
-                val result = (resume + nextUp).sortedByDescending { timestamps[it.id] }
+                val result = onePerShow((resume + nextUp).sortedByDescending { timestamps[it.id] }) { it }
                 val duration = (System.currentTimeMillis() - start).milliseconds
                 Timber.v("buildCombined took %s", duration)
                 return@withContext result
@@ -272,3 +309,22 @@ class LatestNextUpService
 data class RemovedSeriesIds(
     val value: Map<UUID, LocalDateTime>,
 )
+
+/** Glassfin: extra resume items asked for, so a row is still full after [onePerShow] drops repeats. */
+private const val ONE_PER_SHOW_SPARE = 10
+
+/**
+ * Glassfin: one tile per show, as the Apple TV app's Up Next has. Keeps each show's first item in
+ * [items] (they come most recent first), so an episode left part-watched weeks ago doesn't sit
+ * beside the one being watched now. Films and anything without a show are kept as they are.
+ */
+fun <T> onePerShow(
+    items: List<T>,
+    item: (T) -> BaseItem?,
+): List<T> {
+    val seen = HashSet<java.util.UUID>()
+    return items.filter { t ->
+        val seriesId = item(t)?.data?.seriesId
+        seriesId == null || seen.add(seriesId)
+    }
+}

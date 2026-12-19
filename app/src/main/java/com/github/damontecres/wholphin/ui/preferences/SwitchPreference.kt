@@ -42,8 +42,11 @@ fun SwitchPreference(
     summary: String? = null,
     onLongClick: (() -> Unit)? = null,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    note: String? = null,
 ) {
-    // Glassfin: tvOS toggles are text ("On"/"Off") that flips in place, with no switch. A short
+    // Glassfin: [note] says why the setting does nothing right now ("Needs FFmpeg"). It always
+    // goes to the left pane, so the row still shows On or Off like its neighbours.
+    // tvOS toggles are text ("On"/"Off") that flips in place, with no switch. A short
     // summary other than Enabled/Disabled ("Show", "Automatic") is the value itself; a long one
     // describes the row in the left pane.
     val enabledText = stringResource(R.string.enabled)
@@ -55,7 +58,7 @@ fun SwitchPreference(
         onClick = onClick,
         modifier = modifier,
         value = if (short) summary else if (value) "On" else "Off",
-        description = summary.takeIf { !plain && !short },
+        description = note ?: summary.takeIf { !plain && !short },
         onLongClick = onLongClick,
         interactionSource = interactionSource,
     )

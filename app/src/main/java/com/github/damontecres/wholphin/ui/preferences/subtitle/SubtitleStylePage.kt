@@ -4,7 +4,6 @@ import android.content.pm.ActivityInfo
 import android.os.Build
 import androidx.annotation.Dimension
 import androidx.annotation.OptIn
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +26,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.width
@@ -37,6 +35,9 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.SubtitleView
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.SubtitlePreferences
@@ -97,10 +98,20 @@ fun SubtitleStylePage(
                     .fillMaxSize()
                     .weight(1f),
         ) {
-            Image(
-                painter = painterResource(R.mipmap.eclipse),
+            // A small 16:9 picture behind the examples, decoded off the main thread into a
+            // hardware bitmap and cropped to fill the pane
+            AsyncImage(
+                model =
+                    remember(context) {
+                        ImageRequest
+                            .Builder(context)
+                            .data(R.drawable.subtitle_preview)
+                            .size(960, 540)
+                            .allowHardware(true)
+                            .build()
+                    },
                 contentDescription = null,
-                contentScale = ContentScale.FillBounds,
+                contentScale = ContentScale.Crop,
                 modifier =
                     Modifier
                         .fillMaxSize(),

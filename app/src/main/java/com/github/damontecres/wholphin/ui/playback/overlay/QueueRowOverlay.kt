@@ -1,6 +1,8 @@
 package com.github.damontecres.wholphin.ui.playback.overlay
 
+import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
+import com.github.damontecres.wholphin.services.ImageUrlService
 import com.github.damontecres.wholphin.ui.glass.KeepInViewSpec
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -9,7 +11,6 @@ import com.github.damontecres.wholphin.ui.glass.glassUrl
 import com.github.damontecres.wholphin.ui.glass.bold
 import com.github.damontecres.wholphin.ui.glass.ap
 import com.github.damontecres.wholphin.ui.glass.TileArt
-import com.github.damontecres.wholphin.ui.glass.LockupShape
 import com.github.damontecres.wholphin.ui.glass.Lockup
 import com.github.damontecres.wholphin.ui.glass.GlassType
 import com.github.damontecres.wholphin.ui.glass.GlassImage
@@ -62,7 +63,7 @@ fun QueueRowOverlay(
     // Glassfin: Up Next as a tvOS row of landscape lockups with the title and episode under each.
     val imageUrlService = LocalImageUrlService.current
     val density = LocalDensity.current.density
-    val shape = LockupShape.LandscapeSmall
+    val shape = ROW_STILL_SHAPE
     Column(modifier = modifier) {
         HiddenFocusBox(hiddenFocusRequester) {
             onChangeState.invoke(nextState)
@@ -90,15 +91,7 @@ fun QueueRowOverlay(
                     },
         ) {
             itemsIndexed(queue) { index, item ->
-                val url =
-                    remember(item.item.id) {
-                        imageUrlService.glassUrl(
-                            item.item,
-                            TileArt.Landscape,
-                            (shape.w * 1.15f * density / 2f).toInt(),
-                            (shape.h * 1.15f * density / 2f).toInt(),
-                        )
-                    }
+                val url = remember(item.item.id) { queueStillUrl(imageUrlService, item.item, density) }
                 Column(modifier = Modifier.width(shape.w.ap)) {
                     Lockup(
                         shape = shape,
@@ -142,5 +135,30 @@ fun QueueRowOverlay(
         }
         }
         Spacer(Modifier.height(14.ap))
+    }
+}
+
+/** The still for [item], sized for the Up Next row. */
+internal fun queueStillUrl(
+    imageUrlService: ImageUrlService,
+    item: BaseItem,
+    density: Float,
+): String? =
+    imageUrlService.glassUrl(
+        item,
+        TileArt.Landscape,
+        (ROW_STILL_SHAPE.w * 1.15f * density / 2f).toInt(),
+        (ROW_STILL_SHAPE.h * 1.15f * density / 2f).toInt(),
+    )
+
+/** Loads the first stills of the Up Next row into memory, as [prefetchChapterStills] does. */
+internal fun prefetchQueueStills(
+    context: Context,
+    imageUrlService: ImageUrlService,
+    density: Float,
+    queue: List<PlaylistItem>,
+) {
+    queue.take(ROW_PREFETCH_AHEAD + 1).forEach { item ->
+        queueStillUrl(imageUrlService, item.item, density)?.let { prefetchRowStill(context, it, density) }
     }
 }

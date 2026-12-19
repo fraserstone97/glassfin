@@ -10,6 +10,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.WholphinApplication
 import com.github.damontecres.wholphin.preferences.AppPreference.Companion.MEGA_BIT
+import com.github.damontecres.wholphin.preferences.AppPreference.Companion.NO_LIMIT_BITRATE
 import com.github.damontecres.wholphin.ui.setup.ServerVersionSupported
 import org.jellyfin.sdk.model.ServerVersion
 import org.jellyfin.sdk.model.api.BaseItemDto
@@ -210,11 +211,39 @@ fun formatBytes(
 fun formatBitrate(bitrate: Int) = formatBytes(bitrate.toLong(), byteRateSuffixes, 1000)
 
 fun formatMaxBitrate(bitrate: Long) =
-    if (bitrate < MEGA_BIT) {
+    if (bitrate >= NO_LIMIT_BITRATE) {
+        "No Limit"
+    } else if (bitrate < MEGA_BIT) {
         "${bitrate / 1024} kbps"
     } else {
         "${bitrate / MEGA_BIT} Mbps"
     }
+
+/**
+ * Glassfin: a whole duration in words, as tvOS writes them: "30 seconds", "1 minute",
+ * "15 minutes", "1 hour". It uses the largest unit that divides [ms] exactly.
+ */
+fun formatWholeDuration(
+    resources: Resources,
+    ms: Long,
+): String {
+    val seconds = (ms / 1000).toInt()
+    return when {
+        seconds > 0 && seconds % 3600 == 0 -> {
+            val hours = seconds / 3600
+            resources.getQuantityString(R.plurals.hours, hours, hours)
+        }
+
+        seconds > 0 && seconds % 60 == 0 -> {
+            val minutes = seconds / 60
+            resources.getQuantityString(R.plurals.minutes, minutes, minutes)
+        }
+
+        else -> {
+            resources.getQuantityString(R.plurals.seconds, seconds, seconds)
+        }
+    }
+}
 
 @get:StringRes
 val MediaSegmentType.stringRes: Int

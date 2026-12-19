@@ -27,6 +27,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import coil3.request.ErrorResult
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.ui.data.RowColumn
@@ -255,6 +258,38 @@ fun Player.seekBack(amount: Duration) = seekTo((currentPosition - amount.inWhole
  * Seek forward the current media item by a [Duration]
  */
 fun Player.seekForward(amount: Duration) = seekTo((currentPosition + amount.inWholeMilliseconds).coerceAtMost(duration))
+
+/**
+ * Seek tolerance for skipping back: lands on a keyframe up to 2 s before the target, never after
+ * it, so a skip back to catch a line never starts past that line.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+val BACK_TOLERANT: SeekParameters = SeekParameters(2_000_000L, 0L)
+
+/** Seek tolerance for skipping forward: lands on a keyframe within 1.5 s either side of the target. */
+@androidx.annotation.OptIn(UnstableApi::class)
+val FORWARD_TOLERANT: SeekParameters = SeekParameters(1_500_000L, 1_500_000L)
+
+/**
+ * Seeks to [positionMs] with [params] for this one seek, then goes back to exact seeking. A
+ * keyframe-tolerant seek shows its picture at once on long-GOP video instead of decoding up to the
+ * exact frame first. The player handles its messages in order, so [params] apply to this seek
+ * alone. Players other than ExoPlayer (MPV) simply seek.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+fun Player.seekToWith(
+    params: SeekParameters,
+    positionMs: Long,
+) {
+    val exo = this as? ExoPlayer
+    if (exo == null) {
+        seekTo(positionMs)
+        return
+    }
+    exo.setSeekParameters(params)
+    exo.seekTo(positionMs)
+    exo.setSeekParameters(SeekParameters.EXACT)
+}
 
 /**
  * Like [let] but only if the collection is not empty, otherwise returns null

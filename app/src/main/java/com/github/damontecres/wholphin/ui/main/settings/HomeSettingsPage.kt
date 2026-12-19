@@ -347,7 +347,7 @@ fun HomeSettingsPage(
             com.github.damontecres.wholphin.ui.glass.home.GlassHomeContent(
                 homeRows = state.rowData,
                 slides = null,
-                position = RowColumn(-1, 0),
+                position = { RowColumn(-1, 0) },
                 onFocusPosition = {},
                 onClickItem = { _, _ -> },
                 onLongClickItem = { _, _ -> },

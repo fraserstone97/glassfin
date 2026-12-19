@@ -2,16 +2,24 @@ package com.github.damontecres.wholphin.ui.components
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import com.github.damontecres.wholphin.ui.glass.GlassDebug
 import com.github.damontecres.wholphin.ui.glass.GlassMotion
 import com.github.damontecres.wholphin.ui.glass.GlassTabBar
 import com.github.damontecres.wholphin.ui.glass.LocalGlassTopInset
@@ -29,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.focusGroup
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -171,14 +180,14 @@ fun TabbedPage(
         onSelect = updateSelectedTabIndex,
         focusRequesters = remember(tabs) { tabs.map { it.tabFocusRequester } },
         showTabs = showTabs,
+        selectedKey = selectedTabIndex,
+        isTab = { it in tabs.indices },
         modifier = modifier,
-    ) {
-        selectedTabIndex.let { tabIndex ->
-            if (tabIndex in tabs.indices) {
-                tabContent.invoke(tabIndex, tabs[tabIndex])
-            } else {
-                DelayedLoadingPage(focusEnabled = false)
-            }
+    ) { tabIndex ->
+        if (tabIndex in tabs.indices) {
+            tabContent.invoke(tabIndex, tabs[tabIndex])
+        } else {
+            DelayedLoadingPage(focusEnabled = false)
         }
     }
 }
@@ -201,21 +210,15 @@ fun <T> KeyedTabbedPage(
         onSelect = { updateSelectedTabKey(keys[it]) },
         focusRequesters = remember(tabs) { keys.map { tabs[it]!!.tabFocusRequester } },
         showTabs = showTabs,
+        selectedKey = selectedTabKey,
+        isTab = { tabs[it] != null },
         modifier = modifier,
-    ) {
-        AnimatedContent(
-            targetState = selectedTabKey,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(GlassMotion.TAB_FADE_MS))
-                    .togetherWith(fadeOut(animationSpec = tween(GlassMotion.TAB_FADE_MS)))
-            },
-        ) { tabKey ->
-            val tab = tabs[tabKey]
-            if (tab != null) {
-                tabContent.invoke(tabKey, tab)
-            } else {
-                DelayedLoadingPage(focusEnabled = false)
-            }
+    ) { tabKey ->
+        val tab = tabs[tabKey]
+        if (tab != null) {
+            tabContent.invoke(tabKey, tab)
+        } else {
+            DelayedLoadingPage(focusEnabled = false)
         }
     }
 }
@@ -225,19 +228,42 @@ fun <T> KeyedTabbedPage(
  * level with the sidebar pill. Content leaves [LocalGlassTopInset] free at its top; Glassfin's own
  * layouts scroll under the bar, which fades while the page is scrolled ([showTabs] false) and comes
  * back when focus returns to it.
+ *
+ * Switching tabs is tvOS's sequential fade: the old tab fades out over 150 ms, then the new one
+ * fades in over the next 150 ms, so only one tab is ever drawn. Each fade multiplies into the
+ * tab's own drawing rather than going through an offscreen layer, and the old tab is let go only
+ * once nothing is moving. The first tab after loading ([isTab] false before it) appears at once.
+ * Switching off "tabfade" (see [GlassDebug]) cuts between tabs instead, for comparing frame times.
  */
 @Composable
-private fun GlassTabbedLayout(
+private fun <S> GlassTabbedLayout(
     titles: List<String>,
     selected: Int,
     onSelect: (Int) -> Unit,
     focusRequesters: List<FocusRequester>,
     showTabs: Boolean,
+    selectedKey: S,
+    isTab: (S) -> Boolean,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
+    content: @Composable (S) -> Unit,
 ) {
     var barFocused by remember { mutableStateOf(false) }
     val contentFocus = remember { FocusRequester() }
+    val switch = updateTransition(selectedKey, label = "tabSwitch")
+    // Down from the bar mid-switch waits (at most 300 ms) until the old tab has gone: while it's
+    // still there, invisible, the page's focus memory would put focus back into it.
+    var tabsComposed by remember { mutableIntStateOf(0) }
+    var downPending by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(switch) {
+        androidx.compose.runtime
+            .snapshotFlow { downPending && tabsComposed <= 1 && switch.currentState == switch.targetState }
+            .collect { ready ->
+                if (ready) {
+                    downPending = false
+                    runCatching { contentFocus.requestFocus() }
+                }
+            }
+    }
     val chrome = com.github.damontecres.wholphin.ui.glass.nav.LocalGlassChrome.current
     // A new tab starts at its top.
     androidx.compose.runtime.LaunchedEffect(selected) { chrome.scrolled = false }
@@ -247,7 +273,12 @@ private fun GlassTabbedLayout(
     androidx.compose.runtime.DisposableEffect(chrome) {
         val focusTabs = { runCatching { currentRequesters[currentSelected].requestFocus() }.getOrDefault(false) }
         chrome.focusTabs = focusTabs
-        onDispose { if (chrome.focusTabs === focusTabs) chrome.focusTabs = null }
+        onDispose {
+            if (chrome.focusTabs === focusTabs) {
+                chrome.focusTabs = null
+                chrome.pageFocusInTabs = false
+            }
+        }
     }
     Box(modifier = modifier.fillMaxSize()) {
         CompositionLocalProvider(
@@ -261,17 +292,60 @@ private fun GlassTabbedLayout(
                 Modifier
                     .fillMaxSize()
                     .focusRequester(contentFocus)
+                    .onFocusChanged { if (it.hasFocus) chrome.pageFocusInTabs = false }
                     .focusRestorer()
                     .focusGroup(),
-            ) { content() }
+            ) {
+                switch.AnimatedContent(
+                    transitionSpec = {
+                        (EnterTransition.None togetherWith ExitTransition.KeepUntilTransitionsFinished) using null
+                    },
+                ) { key ->
+                    val fade =
+                        !GlassDebug.skip("tabfade") &&
+                            isTab(switch.segment.initialState) &&
+                            isTab(switch.segment.targetState)
+                    val alpha by transition.animateFloat(
+                        transitionSpec = {
+                            when {
+                                !fade -> snap()
+                                targetState == EnterExitState.Visible ->
+                                    tween(GlassMotion.TAB_FADE_MS, delayMillis = GlassMotion.TAB_FADE_MS, easing = GlassMotion.Linear)
+                                else -> tween(GlassMotion.TAB_FADE_MS, easing = GlassMotion.Linear)
+                            }
+                        },
+                        label = "tabAlpha",
+                    ) { if (it == EnterExitState.Visible) 1f else 0f }
+                    androidx.compose.runtime.DisposableEffect(Unit) {
+                        tabsComposed++
+                        onDispose { tabsComposed-- }
+                    }
+                    Box(
+                        Modifier.graphicsLayer {
+                            this.alpha = alpha
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
+                    ) { content(key) }
+                }
+            }
         }
         GlassTabBar(
             titles = titles,
             selected = selected,
             onSelect = onSelect,
             focusRequesters = focusRequesters,
-            onFocusChange = { barFocused = it },
-            onDown = { runCatching { contentFocus.requestFocus() }.getOrDefault(false) },
+            onFocusChange = {
+                barFocused = it
+                if (it) chrome.pageFocusInTabs = true else downPending = false
+            },
+            onDown = {
+                if (tabsComposed > 1 || switch.currentState != switch.targetState) {
+                    downPending = true
+                    true
+                } else {
+                    runCatching { contentFocus.requestFocus() }.getOrDefault(false)
+                }
+            },
             modifier =
                 Modifier
                     .align(Alignment.TopCenter)

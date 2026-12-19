@@ -90,6 +90,9 @@ class IntentServiceTest {
     fun `Test auto sign in with unprotected profile`() =
         runTest {
             setupAutoSignInUnprotected()
+            // A cold start: with a user already signed in, prepare keeps that session instead
+            // (IntentServiceHandoffTest).
+            every { serverRepository.current } returns MutableStateFlow<CurrentUser?>(null)
 
             val intent = Intent()
             val result = intentService.prepare(intent)

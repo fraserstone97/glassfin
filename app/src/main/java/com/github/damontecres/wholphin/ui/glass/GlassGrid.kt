@@ -9,23 +9,21 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -76,7 +74,10 @@ private fun LockupShape.rowGap(): Int =
  * A tvOS grid of lockups: [shape]'s column count across the safe area, the focused row centred,
  * the top row kept clear of the tab bar ([LocalGlassTopInset]). Keeps the focused index for
  * coming back ([gridFocusRequester] lands on it), plays with the remote's Play key, and jumps to a
- * letter when one is typed on a keyboard remote.
+ * letter when one is typed on a keyboard remote. With no items it shows Apple's empty state
+ * ([emptyText] over [emptyMessage]) and leaves focus where it is.
+ *
+ * A move only recomposes the two tiles whose focus target changes, not the grid.
  */
 @Composable
 fun <T> GlassGrid(
@@ -89,14 +90,18 @@ fun <T> GlassGrid(
     onPlay: ((Int, T) -> Unit)? = null,
     letterPosition: (suspend (Char) -> Int)? = null,
     positionCallback: ((columns: Int, position: Int) -> Unit)? = null,
-    emptyText: String = "Nothing here yet",
+    emptyText: String = "Nothing Here Yet",
+    emptyMessage: String? = null,
     tile: @Composable (index: Int, item: T?, focusRequester: FocusRequester?, onFocus: () -> Unit) -> Unit,
 ) {
     val topInset = LocalGlassTopInset.current
     val start = remember(initialPosition, items.size) { initialPosition.coerceIn(0, (items.size - 1).coerceAtLeast(0)) }
     var focusedIndex by rememberSaveable { mutableIntStateOf(start) }
-    val currentFocused by rememberUpdatedState(focusedIndex)
-    val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = (focusedIndex - columns).coerceAtLeast(0))
+    // Read once for the first scroll position; the grid doesn't recompose when it changes.
+    val gridState =
+        rememberLazyGridState(
+            initialFirstVisibleItemIndex = Snapshot.withoutReadObservation { (focusedIndex - columns).coerceAtLeast(0) },
+        )
     val scope = rememberCoroutineScope()
     val restoreFocus = remember { FocusRequester() }
     val spec = remember { CentreInViewSpec() }
@@ -108,9 +113,7 @@ fun <T> GlassGrid(
     }
 
     if (items.isEmpty()) {
-        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            BasicText(emptyText, style = GlassType.Headline, color = { GlassColors.LabelSecondary })
-        }
+        GlassEmptyState(title = emptyText, message = emptyMessage, modifier = modifier, takeFocus = false)
         return
     }
 
@@ -144,9 +147,11 @@ fun <T> GlassGrid(
                     .onKeyEvent { ev ->
                         if (ev.type != KeyEventType.KeyUp) return@onKeyEvent false
                         val code = ev.key.nativeKeyCode
+                        // Read here, at the key press, so composition never subscribes to it.
+                        val focused = focusedIndex
                         when {
                             onPlay != null && (code == KeyEvent.KEYCODE_MEDIA_PLAY || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) -> {
-                                items.getOrNull(currentFocused)?.let { onPlay(currentFocused, it) }
+                                items.getOrNull(focused)?.let { onPlay(focused, it) }
                                 true
                             }
 
@@ -159,7 +164,7 @@ fun <T> GlassGrid(
                                 true
                             }
 
-                            ev.key == Key.Back && currentFocused >= columns -> {
+                            ev.key == Key.Back && focused >= columns -> {
                                 // Back from deep in the grid goes to the top first, as Wholphin did.
                                 jumpTo(0)
                                 true
@@ -175,10 +180,12 @@ fun <T> GlassGrid(
         ) {
             items(items.size) { index ->
                 val item = items[index]
+                // Changes only for the tile focus leaves and the one it reaches.
+                val isTarget by remember(index) { derivedStateOf { index == focusedIndex } }
                 tile(
                     index,
                     item,
-                    if (index == focusedIndex) restoreFocus else null,
+                    if (isTarget) restoreFocus else null,
                 ) {
                     focusedIndex = index
                     positionCallback?.invoke(columns, index)

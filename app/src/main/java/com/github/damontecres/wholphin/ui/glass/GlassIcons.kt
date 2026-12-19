@@ -1,6 +1,7 @@
 package com.github.damontecres.wholphin.ui.glass
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
@@ -56,6 +57,48 @@ object GlassIcons {
             "M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z",
         )
     }
+
+    /** Sort (arrows up and down, as SF Symbols' "arrow.up.arrow.down"). */
+    val Sort: ImageVector by lazy {
+        icon("Sort", "M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z")
+    }
+
+    /** Filter (three lines narrowing downwards, as SF Symbols' "line.3.horizontal.decrease"). */
+    val Filter: ImageVector by lazy {
+        icon("Filter", "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z")
+    }
+
+    /** Filter while one is on: the same lines cut out of a filled disc ("…decrease.circle.fill"). */
+    val FilterActive: ImageVector by lazy {
+        cutOut(
+            "FilterActive",
+            "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z" +
+                "M7.4 7.6h9.2a.9 .9 0 0 1 0 1.8H7.4a.9 .9 0 0 1 0-1.8z" +
+                "M9.4 11.1h5.2a.9 .9 0 0 1 0 1.8H9.4a.9 .9 0 0 1 0-1.8z" +
+                "M11.4 14.6h1.2a.9 .9 0 0 1 0 1.8h-1.2a.9 .9 0 0 1 0-1.8z",
+        )
+    }
+
+    /** A die (pick something at random). */
+    val Dice: ImageVector by lazy {
+        icon(
+            "Dice",
+            "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM7.5 18c-.83 0-1.5-.67-1.5-1.5S6.67 15 7.5 15s1.5.67 1.5 1.5S8.33 18 7.5 18zm0-9C6.67 9 6 8.33 6 7.5S6.67 6 7.5 6 9 6.67 9 7.5 8.33 9 7.5 9zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm0-9c-.83 0-1.5-.67-1.5-1.5S15.67 6 16.5 6s1.5.67 1.5 1.5S17.33 9 16.5 9z",
+        )
+    }
+
+    /** A shape whose inner parts are holes, whichever way they're drawn (even-odd fill). */
+    private fun cutOut(
+        name: String,
+        path: String,
+    ): ImageVector =
+        ImageVector
+            .Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .addPath(
+                pathData = PathParser().parsePathString(path).toNodes(),
+                pathFillType = PathFillType.EvenOdd,
+                fill = SolidColor(Color.Black),
+            ).build()
 
     private fun mirrored(
         name: String,

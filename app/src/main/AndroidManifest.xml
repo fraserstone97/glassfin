@@ -27,7 +27,8 @@
         android:name="android.hardware.microphone"
         android:required="false" />
 
-    <!-- Required for Android 11+ to query voice recognition availability -->
+    <!-- Required for Android 11+ to query voice recognition availability, and to see the other
+         apps named below (otherwise every check for them says they are not installed) -->
     <queries>
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
@@ -36,6 +37,12 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="video/*" />
         </intent>
+        <!-- Google's TV home screens: the Continue Watching and Recently Added rows are only
+             written when one of them is there to show them. -->
+        <package android:name="com.google.android.apps.tv.launcherx" />
+        <package android:name="com.google.android.tvlauncher" />
+        <!-- Glass Home: an empty search offers to search all apps in its Search. -->
+        <package android:name="app.glasshome.launcher" />
     </queries>
 
     <application

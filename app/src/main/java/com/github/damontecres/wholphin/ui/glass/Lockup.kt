@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +63,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -230,14 +233,16 @@ fun Modifier.glassFocus(
             launch { state.focusAnim.animateTo(1f, tween(inMs, easing = GlassMotion.EaseIn)) }
             if (tilt) launch { state.liftAnim.animateTo(1f, if (GlassInput.repeating) LiftSpringFast else LiftSpring) }
         } else {
-            launch { state.pressAnim.snapTo(0f) }
+            // A control that is already at rest starts nothing: this also runs when each one is
+            // first composed, which is every tile of every shelf as a page opens.
+            if (state.pressAnim.isMoved()) launch { state.pressAnim.snapTo(0f) }
             if (tilt) {
-                val fast = GlassInput.repeating
-                launch { state.liftAnim.animateTo(0f, tween(if (fast) 220 else 420, easing = GlassMotion.EaseOut)) }
-                launch { state.pushX.animateTo(0f, tween(if (fast) 220 else 420, easing = GlassMotion.EaseOut)) }
-                launch { state.pushY.animateTo(0f, tween(if (fast) 220 else 420, easing = GlassMotion.EaseOut)) }
+                val ease = tween<Float>(if (GlassInput.repeating) 220 else 420, easing = GlassMotion.EaseOut)
+                settle(state.liftAnim, ease)
+                settle(state.pushX, ease)
+                settle(state.pushY, ease)
             }
-            state.focusAnim.animateTo(0f, tween(outMs, easing = GlassMotion.EaseOut))
+            if (state.focusAnim.isMoved()) state.focusAnim.animateTo(0f, tween(outMs, easing = GlassMotion.EaseOut))
         }
     }
     return this
@@ -316,6 +321,17 @@ private val LiftSpringFast = spring<Float>(dampingRatio = 0.72f, stiffness = 160
 private const val PUSH_PX = 10f
 private const val BUMP_PX = 8f
 
+/** True unless the value rests at 0 with nothing moving it (a running spring may pass 0). */
+private fun Animatable<Float, *>.isMoved(): Boolean = value != 0f || isRunning
+
+/** Eases [anim] back to 0 with [spec], unless it is already resting there. */
+private fun CoroutineScope.settle(
+    anim: Animatable<Float, *>,
+    spec: AnimationSpec<Float>,
+) {
+    if (anim.isMoved()) launch { anim.animateTo(0f, spec) }
+}
+
 /** Lean [to] in 90 ms and back in 280 ms, decelerating, as Glass Home's Glass.bump. */
 private suspend fun Animatable<Float, *>.bump(to: Float) {
     if (to == 0f) return
@@ -369,6 +385,9 @@ fun Lockup(
     val halfHeightGrowth = heightPx * (growthScale - 1f) / 2f
     val roundShape = RoundedCornerShape(radiusPx.ap)
     val captionHeight = captionReserve(caption, subcaption, captionAlways)
+    // Set the first time the tile is focused: a caption shown only on focus is built from then
+    // on, not for every tile of a shelf. Read only by the caption, so only it recomposes.
+    val everFocused = remember { mutableStateOf(false) }
 
     Column(modifier = modifier.width(widthPx.ap)) {
         Box(
@@ -381,7 +400,7 @@ fun Lockup(
                         onClick { onClick(); true }
                         onLongClick?.let { lc -> onLongClick { lc(); true } }
                     }.glassPress(state, onClick, onLongClick)
-                    .glassFocus(state, tilt = true, onFocus = onFocus)
+                    .glassFocus(state, tilt = true, onFocus = onFocus, onFocusChange = { if (it) everFocused.value = true })
                     .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
                     .focusable()
                     .graphicsLayer {
@@ -403,7 +422,10 @@ fun Lockup(
                         .then(if (fill) Modifier.background(GlassColors.Placeholder) else Modifier)
                         .drawWithCache {
                             val r = radiusPx * px
-                            val rim = rimBrush(size, r, 0.9f)
+                            // The rim's sweep gradient is made the first time the tile is focused:
+                            // most tiles on a page never are. (The radial brush makes its shader
+                            // only when drawn.)
+                            var rim: Brush? = null
                             val spec =
                                 Brush.radialGradient(
                                     0f to Color.White,
@@ -412,6 +434,8 @@ fun Lockup(
                                     radius = max(size.width, size.height) * 0.9f,
                                 )
                             val hairline = Color.White.copy(alpha = 0.05f)
+                            val rimStroke = Stroke(2f * px)
+                            val hairlineStroke = Stroke(1f * px)
                             onDrawWithContent {
                                 if (!GlassDebug.skip("tileart")) drawContent()
                                 if (GlassDebug.skip("overlay")) return@onDrawWithContent
@@ -420,11 +444,11 @@ fun Lockup(
                                     // Specular: Apple's 10 % blob above the top edge.
                                     drawRect(spec, alpha = 0.10f * f)
                                     drawRoundRect(
-                                        rim,
+                                        rim ?: rimBrush(size, r, 0.9f).also { rim = it },
                                         Offset(1f * px, 1f * px),
                                         Size(size.width - 2f * px, size.height - 2f * px),
                                         CornerRadius(max(0f, r - px)),
-                                        style = Stroke(2f * px),
+                                        style = rimStroke,
                                         alpha = f,
                                     )
                                 }
@@ -434,7 +458,7 @@ fun Lockup(
                                         Offset(0.5f * px, 0.5f * px),
                                         Size(size.width - px, size.height - px),
                                         CornerRadius(r),
-                                        style = Stroke(1f * px),
+                                        style = hairlineStroke,
                                         alpha = 1f - f,
                                     )
                                 }
@@ -469,6 +493,7 @@ fun Lockup(
                     always = captionAlways,
                     align = captionAlign,
                     state = state,
+                    everFocused = everFocused,
                     halfHeightGrowth = halfHeightGrowth,
                     px = px,
                 )
@@ -496,9 +521,12 @@ private fun BoxScope.LockupCaption(
     always: Boolean,
     align: TextAlign,
     state: GlassFocusState,
+    everFocused: State<Boolean>,
     halfHeightGrowth: Float,
     px: Float,
 ) {
+    // Hidden until focused: nothing to build before the first focus (the Box above keeps its room).
+    if (!always && !everFocused.value) return
     Column(
         modifier =
             Modifier

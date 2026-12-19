@@ -904,6 +904,29 @@ interface CollectionFolderViewActions {
 /** Height the floating grid controls take above the grid (buttons and their spacing). */
 private val GLASS_HEADER_H = 48.dp
 
+/** What an empty grid says: a bold title over one grey line. */
+data class EmptyStateText(
+    val title: String,
+    val message: String,
+)
+
+/**
+ * What an empty library grid says. With a filter on that matches nothing it's "No Results" and a
+ * nudge to change the filter; otherwise [unfiltered], or the library's name over "Nothing in this
+ * library yet.".
+ */
+fun emptyStateText(
+    filter: GetItemsFilter,
+    filterOptions: List<ItemFilterBy<*>>,
+    libraryName: String,
+    unfiltered: EmptyStateText? = null,
+): EmptyStateText =
+    if (filter.countFilters(filterOptions) > 0) {
+        EmptyStateText("No Results", "Try a different filter.")
+    } else {
+        unfiltered ?: EmptyStateText(libraryName, "Nothing in this library yet.")
+    }
+
 @Composable
 fun CollectionFolderViewContent(
     preferences: UserPreferences,
@@ -923,6 +946,7 @@ fun CollectionFolderViewContent(
     positionCallback: ((columns: Int, position: Int) -> Unit)? = null,
     filterOptions: List<ItemFilterBy<*>> = DefaultFilterOptions,
     focusRequesterOnEmpty: FocusRequester? = null,
+    emptyState: EmptyStateText? = null,
     gridCardContent: @Composable CollectionFolderViewScope.(
         GridItemDetails<BaseItem>,
     ) -> Unit = { (item, index, onClick, onLongClick, widthPx, mod) ->
@@ -959,6 +983,10 @@ fun CollectionFolderViewContent(
     val contextMenu = rememberContextMenu(preferences, provider)
     var showViewOptions by rememberSaveable { mutableStateOf(false) }
     var filterDropdownShowing by remember { mutableStateOf(false) }
+    // Glassfin: the header button whose choice (a sort, Clear Filters) reloads the grid after its
+    // menu has closed. Focus goes back to it once the new items are in, as tvOS returns focus to
+    // the control that opened a menu, rather than to the first poster.
+    var refocusAfterReload by remember { mutableStateOf<FocusRequester?>(null) }
     val headerRowFocusRequester = remember { FocusRequester() }
     val filterButtonFocusRequester = remember { FocusRequester() }
     val randomButtonFocusRequester = remember { FocusRequester() }
@@ -1066,18 +1094,28 @@ fun CollectionFolderViewContent(
                         }
                     }
                     CollectionFolderHeader(
-                        listIsNotEmpty = state.items.successValue?.isNotEmpty() == true,
+                        // Random, Play and Shuffle go only once the grid has come back empty (or
+                        // failed), so they don't blink out while a new sort or filter loads.
+                        listIsNotEmpty =
+                            when (val items = state.items) {
+                                is DataLoadingState.Success -> items.data.isNotEmpty()
+                                is DataLoadingState.Error -> false
+                                DataLoadingState.Loading, DataLoadingState.Pending -> true
+                            },
                         showHeader = showHeader || state.items !is DataLoadingState.Success,
                         showTitle = showTitle,
                         playEnabled = playEnabled,
                         title = title,
                         sortAndDirection = state.sortAndDirection,
                         onSortChange = {
+                            // The Sort capsule is the header row's first button
+                            refocusAfterReload = headerRowFocusRequester
                             viewActions.onSortChange(it, recursive, state.filter)
                         },
                         sortOptions = sortOptions,
                         currentFilter = state.filter,
                         onFilterChange = {
+                            refocusAfterReload = filterButtonFocusRequester
                             viewActions.onFilterChange(it, recursive)
                         },
                         getPossibleFilterValues = {
@@ -1112,10 +1150,12 @@ fun CollectionFolderViewContent(
 
                     when (val pager = state.items) {
                         is DataLoadingState.Error -> {
-                            LaunchedEffect(Unit) {
-                                (focusRequesterOnEmpty ?: headerRowFocusRequester).tryRequestFocus()
-                            }
-                            ErrorMessage(pager, Modifier.fillMaxSize())
+                            // Try Again takes focus; it reloads with the same sort and filter.
+                            ErrorMessage(
+                                pager,
+                                Modifier.fillMaxSize(),
+                                onRetry = { viewActions.onFilterChange(state.filter, recursive) },
+                            )
                         }
 
                         DataLoadingState.Loading,
@@ -1132,12 +1172,14 @@ fun CollectionFolderViewContent(
                                     when {
                                         contextMenu.isShowing -> null
                                         filterDropdownShowing -> filterButtonFocusRequester
+                                        refocusAfterReload != null -> refocusAfterReload
                                         clickedRandom -> randomButtonFocusRequester
                                         pager.data.isNotEmpty() -> gridFocusRequester
                                         else -> focusRequesterOnEmpty ?: headerRowFocusRequester
                                     }
                                 focusRequester?.tryRequestFocus()
                                 clickedRandom = false
+                                refocusAfterReload = null
                             }
                             val scope =
                                 object : CollectionFolderViewScope {
@@ -1151,6 +1193,10 @@ fun CollectionFolderViewContent(
                                         get() = pager.data.size
                                 }
 
+                            val empty =
+                                remember(state.filter, filterOptions, title, emptyState) {
+                                    emptyStateText(state.filter, filterOptions, title, emptyState)
+                                }
                             androidx.compose.runtime.CompositionLocalProvider(
                                 com.github.damontecres.wholphin.ui.glass.LocalGlassTopInset provides glassBaseInset + glassHeaderH,
                             ) {
@@ -1174,6 +1220,8 @@ fun CollectionFolderViewContent(
                                         onClickPlay = gridActions.onClickPlayRemoteButton!!,
                                         focusedItem = focusedItem,
                                         cardContent = gridCardContent,
+                                        emptyTitle = empty.title,
+                                        emptyMessage = empty.message,
                                     )
                                 } else {
                                     scope.CollectionFolderList(

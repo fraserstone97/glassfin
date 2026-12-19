@@ -162,6 +162,15 @@ class VoiceInputManager
         private val _partialResult = MutableStateFlow("")
         val partialResult: StateFlow<String> = _partialResult.asStateFlow()
 
+        // Glassfin: the remote's mic while Search is already open. The page listens itself;
+        // replacing it with a new Search page would have the old one stop the listening as it goes.
+        private val _listenRequests = MutableStateFlow(0)
+        val listenRequests: StateFlow<Int> = _listenRequests.asStateFlow()
+
+        fun requestListen() {
+            _listenRequests.value += 1
+        }
+
         val isAvailable = SpeechRecognizer.isRecognitionAvailable(context)
         val hasPermission: Boolean
             get() =

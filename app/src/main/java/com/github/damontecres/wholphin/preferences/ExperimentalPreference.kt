@@ -9,7 +9,8 @@ import com.github.damontecres.wholphin.ui.preferences.PreferenceValidation
 object ExperimentalPreference {
     val Enable =
         AppSwitchPreference<AppPreferences>(
-            title = R.string.experimental_settings,
+            // Glassfin: not the same name as the page it opens below it
+            title = R.string.experimental_features,
             defaultValue = false,
             getter = { it.experimentalPreferences.enabled },
             setter = { prefs, value ->
@@ -102,11 +103,11 @@ val experimentalPreferences =
         add(
             PreferenceGroup(
                 title = R.string.experimental_settings,
+                // Glassfin: the Dolby Vision switches are on the HDR Formats page. Video
+                // Tunneling is not offered: the TV would time frames by the audio hardware
+                // instead of the player's clock, so Audio Sync would stop having any effect.
                 preferences =
                     listOf(
-                        ExperimentalPreference.VideoTunneling,
-                        ExperimentalPreference.PreferDolbyVisionOverHdr10Plus,
-                        ExperimentalPreference.ConvertDolbyVisionProfile7,
                         ExperimentalPreference.PreferAc3ForSurround,
                         ExperimentalPreference.DisableAudioOffload,
                     ),

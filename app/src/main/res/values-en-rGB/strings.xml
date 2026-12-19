@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="add_favorite">Favourite</string>
+    <string name="add_favorite">Add to Favourites</string>
     <string name="favorites">Favourites</string>
     <string name="license_info">Licence Information</string>
     <string name="record_program">Record Programme</string>
-    <string name="remove_favorite">Unfavourite</string>
+    <string name="remove_favorite">Remove from Favourites</string>
     <string name="voice_error_no_match">No speech recognised</string>
     <string name="one_click_pause_summary_on">Click the centre of the remote to pause and play.</string>
     <string name="italic_font">Italicise Font</string>
@@ -23,7 +23,7 @@
     <string name="color_transfer">Colour transfer</string>
     <string name="color_primaries">Colour primaries</string>
     <string name="favorite_channels_at_beginning">Show Favourite Channels First</string>
-    <string name="color_code_programs">Colour-code Programmes</string>
+    <string name="color_code_programs">Colour-Code Programmes</string>
     <string name="quick_connect_summary">Authorise another device to log in to your account</string>
     <string name="quick_connect_success">Device authorised successfully</string>
     <string name="contrast">Contrast</string>
@@ -53,14 +53,20 @@
     <string name="chapters">Chapters</string>
     <string name="choose_stream">Choose %1$s</string>
     <string name="remove_from_playlist">Remove from Playlist</string>
-    <string name="login_credentials_expired">Credentials expired, please login in again</string>
+    <string name="login_credentials_expired">Your sign-in has expired. Please sign in again.</string>
     <string name="login_not_authorized">You are not authorised to access the server at this time</string>
     <string name="clear_image_cache">Clear Image Cache</string>
     <string name="collection">Collection</string>
     <string name="movies_title">Films</string>
+    <string name="go_to_series">Go to Show</string>
+    <string name="restart">Watch from Start</string>
+    <string name="remove_next_up">Remove from Up Next</string>
+    <string name="programs">TV Programmes</string>
+    <string name="nav_drawer_switch_on_focus">Switch Pages on Focus</string>
     <plurals name="movies">
         <item quantity="zero">Films</item>
         <item quantity="one">Film</item>
         <item quantity="other">Films</item>
     </plurals>
+    <string name="ass_subtitle_mode_libass_summary">Default. Plays them directly on this TV, with their fonts, colours and positions</string>
 </resources>

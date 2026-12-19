@@ -23,10 +23,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.cancellable
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -62,22 +63,35 @@ class ScreensaverService
         private var waitJob: Job? = null
         private var dimJob: Job? = null
 
+        /** What the page last asked for (playback keeps the screen on), apart from the screensaver. */
+        @Volatile
+        private var requestedKeepOn = false
+
+        /** How long to wait before the in-app screensaver or dimming starts, from the preferences. */
+        @Volatile
+        private var startDelayMs = 0L
+
         init {
             userPreferencesService.flow
-                .onEach { prefs ->
+                .map { it.appPreferences.interfacePreferences.screensaverPreference }
+                .onEach { startDelayMs = it.startDelay }
+                .map { it.enabled to it.dimEnabled }
+                // Any other preference written (Audio Sync during a film, say) changes nothing here
+                .distinctUntilChanged()
+                .onEach { (enabled, dimEnabled) ->
+                    // Paused follows the page, so switching the screensaver on mid-film doesn't
+                    // arm it over the film
                     _state.update {
-                        val enabled =
-                            prefs.appPreferences.interfacePreferences.screensaverPreference.enabled
-                        keepScreenOnInternal(enabled)
-                        ScreensaverState(
+                        it.copy(
                             enabled = enabled,
                             enabledTemp = false,
                             active = false,
-                            paused = false,
-                            dimEnabled = prefs.appPreferences.interfacePreferences.screensaverPreference.dimEnabled,
+                            paused = requestedKeepOn,
+                            dimEnabled = dimEnabled,
                             dimActive = false,
                         )
                     }
+                    keepScreenOnInternal(enabled || requestedKeepOn)
                 }.launchIn(scope)
         }
 
@@ -102,11 +116,7 @@ class ScreensaverService
                 if (!_state.value.paused) {
                     waitJob =
                         scope.launch(ExceptionHandler()) {
-                            val startDelay =
-                                userPreferencesService
-                                    .getCurrent()
-                                    .appPreferences.interfacePreferences.screensaverPreference.startDelay.milliseconds
-                            delay(startDelay)
+                            delay(startDelayMs.milliseconds)
                             _state.update {
                                 it.copy(
                                     active = true,
@@ -124,11 +134,7 @@ class ScreensaverService
                 if (!_state.value.paused) {
                     dimJob =
                         scope.launch(ExceptionHandler()) {
-                            val startDelay =
-                                userPreferencesService
-                                    .getCurrent()
-                                    .appPreferences.interfacePreferences.screensaverPreference.startDelay.milliseconds
-                            delay(startDelay)
+                            delay(startDelayMs.milliseconds)
                             Timber.v("state dim=%s", _state.value)
                             _state.update {
                                 it.copy(dimActive = !_state.value.paused)
@@ -172,27 +178,29 @@ class ScreensaverService
          * Signal to the OS for keeping the screen on such as during playback or when the in-app screensaver is active
          */
         fun keepScreenOn(keep: Boolean) {
+            requestedKeepOn = keep
             scope.launchDefault {
+                // Read the latest request rather than this call's, in case calls finish out of order
+                val keepOn = requestedKeepOn
                 val screensaverEnabled = state.value.enabled
                 val dimEnabled = state.value.dimEnabled
-                Timber.d("Keep screen on: %s, screensaverEnabled=%s", keep, screensaverEnabled)
+                Timber.d("Keep screen on: %s, screensaverEnabled=%s", keepOn, screensaverEnabled)
                 if (screensaverEnabled || dimEnabled) {
                     // Page is requesting to keep screen on, so we don't wait to show the screensaver
                     _state.update {
                         it.copy(
                             active = false,
                             dimActive = false,
-                            paused = keep,
+                            paused = keepOn,
                         )
                     }
-                    if (!keep) {
+                    if (!keepOn) {
                         pulse()
                     }
                 }
-                if (!screensaverEnabled) {
-                    // If in-app screensaver is not enabled, send keep screen on to the OS
-                    keepScreenOnInternal(keep)
-                }
+                // The in-app screensaver keeps the screen on itself; otherwise the page's request
+                // goes to the OS
+                keepScreenOnInternal(screensaverEnabled || keepOn)
             }
         }
 
@@ -277,12 +285,12 @@ class ScreensaverService
 
         private suspend fun createPager(): ApiRequestPager<GetItemsRequest> {
             val prefs =
-                userPreferencesService.flow
-                    .first()
+                userPreferencesService
+                    .getCurrent()
                     .appPreferences
                     .interfacePreferences.screensaverPreference
             val maxAge = prefs.maxAgeFilter.takeIf { it >= 0 }
-            val itemTypes = prefs.itemTypesList.map { BaseItemKind.fromName(it) }
+            val itemTypes = screensaverItemTypes(prefs.itemTypesList)
             val request =
                 GetItemsRequest(
                     recursive = true,
@@ -298,6 +306,13 @@ class ScreensaverService
         companion object {
             val enterAnimation = fadeIn(animationSpec = tween(durationMillis = 1000))
             val exitAnimation = fadeOut(animationSpec = tween(durationMillis = 500))
+
+            /**
+             * The item types to show. An empty choice would mean no filter at all (music, episodes,
+             * anything with a backdrop), so it falls back to films and shows.
+             */
+            internal fun screensaverItemTypes(names: List<String>): List<BaseItemKind> =
+                names.map { BaseItemKind.fromName(it) }.ifEmpty { listOf(BaseItemKind.MOVIE, BaseItemKind.SERIES) }
         }
     }
 

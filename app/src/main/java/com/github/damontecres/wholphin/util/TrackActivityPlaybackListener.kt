@@ -5,7 +5,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.playback.CurrentPlayback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.playStateApi
@@ -17,15 +22,19 @@ import org.jellyfin.sdk.model.api.PlaybackStopInfo
 import org.jellyfin.sdk.model.api.RepeatMode
 import org.jellyfin.sdk.model.extensions.inWholeTicks
 import timber.log.Timber
-import java.util.Timer
-import java.util.TimerTask
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
 
 /**
- * Listens to playback and periodically saves playback activity to the server
+ * Listens to playback and reports it to the server: a start report the first time it plays, a
+ * progress report at every play or pause and every 10 s while playing, and a stop report with the
+ * position at the end. While paused (or buffering) in the same spot it sends a keep-alive every
+ * 60 s instead (30 s for a transcode), so the server keeps the session and any transcode going
+ * without a report and a saved position every few seconds.
+ *
+ * The player is only touched on the main thread; the reports themselves go out in the background.
  */
 @OptIn(UnstableApi::class)
 class TrackActivityPlaybackListener(
@@ -34,54 +43,97 @@ class TrackActivityPlaybackListener(
     private val getState: () -> PlaybackItemState?,
 ) : Player.Listener {
     private val coroutineScope = CoroutineScope(WholphinDispatchers.Main)
-    private val task: TimerTask =
-        object : TimerTask() {
-            override fun run() {
-                try {
-                    saveActivity(-1L)
-                } catch (ex: Exception) {
-                    Timber.w(ex, "Exception during track activity timer")
-                }
-            }
-        }
+
+    /** Set before the start report is sent, so a quick play-pause-play still sends just one. */
+    private val started = AtomicBoolean(false)
+    private val released = AtomicBoolean(false)
 
     @Volatile
+    private var startJob: Job? = null
+
+    // Main thread only from here on
     private var initialized = false
+    private var ticker: Job? = null
+    private var lastReportedPosition = Long.MIN_VALUE
+
+    /** Ticks since the last report while paused in the same spot. */
+    private var quietTicks = 0
 
     fun init() {
-        launch("reportPlaybackStart") {
-            getState.invoke()?.let { state ->
+        if (!started.compareAndSet(false, true)) return
+        startJob =
+            launch("reportPlaybackStart") {
+                val state = getState.invoke()
+                if (state == null) {
+                    // Nothing to report yet: the next time it plays tries again
+                    started.set(false)
+                    return@launch
+                }
+                val playing = withContext(WholphinDispatchers.Main) { player.isPlaying }
                 Timber.v("reportPlaybackStart for ${state.itemId}")
-                api.playStateApi.reportPlaybackStart(
-                    PlaybackStartInfo(
-                        canSeek = true,
-                        itemId = state.itemId,
-                        isPaused = withContext(WholphinDispatchers.Main) { !player.isPlaying },
-                        playMethod = state.playMethod,
-                        repeatMode = RepeatMode.REPEAT_NONE,
-                        playbackOrder = PlaybackOrder.DEFAULT,
-                        isMuted = false,
-                        audioStreamIndex = state.audioStreamIndex,
-                        subtitleStreamIndex = state.subtitleStreamIndex,
-                        playSessionId = state.playSessionId,
-                        liveStreamId = state.liveStreamId,
-                    ),
-                )
-
-                val delay = 5.seconds.inWholeMilliseconds
-                // Every x seconds, check if the video is playing
-                TIMER.schedule(task, delay, delay)
-                initialized = true
+                try {
+                    api.playStateApi.reportPlaybackStart(
+                        PlaybackStartInfo(
+                            canSeek = true,
+                            itemId = state.itemId,
+                            isPaused = !playing,
+                            playMethod = state.playMethod,
+                            repeatMode = RepeatMode.REPEAT_NONE,
+                            playbackOrder = PlaybackOrder.DEFAULT,
+                            isMuted = false,
+                            audioStreamIndex = state.audioStreamIndex,
+                            subtitleStreamIndex = state.subtitleStreamIndex,
+                            playSessionId = state.playSessionId,
+                            liveStreamId = state.liveStreamId,
+                        ),
+                    )
+                } catch (ex: Exception) {
+                    // Not reported: the next time it plays tries again
+                    started.set(false)
+                    throw ex
+                }
+                withContext(WholphinDispatchers.Main) {
+                    if (released.get()) return@withContext
+                    initialized = true
+                    lastReportedPosition = player.currentPosition
+                    // A pause or resume while the start report was on its way goes out now
+                    if (player.isPlaying != playing) report(player.currentPosition, player.isPlaying)
+                    startTicker()
+                }
             }
-        }
     }
 
+    private fun startTicker() {
+        ticker?.cancel()
+        ticker =
+            coroutineScope.launch(ExceptionHandler()) {
+                while (isActive) {
+                    delay(TICK_MS)
+                    val position = player.currentPosition
+                    val playing = player.isPlaying
+                    if (playing || position != lastReportedPosition || ++quietTicks >= keepAliveTicks()) {
+                        report(position, playing)
+                    }
+                }
+            }
+    }
+
+    /**
+     * Ticks between keep-alives while paused. The server stops a transcode or remux it hasn't
+     * heard about for a minute, so those get one twice as often.
+     */
+    private fun keepAliveTicks(): Int =
+        if (getState.invoke()?.playMethod == PlayMethod.DIRECT_PLAY) KEEP_ALIVE_TICKS else TRANSCODE_KEEP_ALIVE_TICKS
+
     fun release() {
-//        player.removeListener(this)
-        task.cancel()
-        TIMER.purge()
+        if (!released.compareAndSet(false, true)) return
+        ticker?.cancel()
+        ticker = null
         val position = player.currentPosition.milliseconds
+        val start = startJob
         launch("reportPlaybackStopped") {
+            // The stop report never overtakes a start report still on its way
+            start?.join()
             getState.invoke()?.let { state ->
                 Timber.v("reportPlaybackStopped for ${state.itemId} at $position")
                 if (position < Duration.ZERO) {
@@ -102,7 +154,7 @@ class TrackActivityPlaybackListener(
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         if (initialized) {
-            saveActivity(-1)
+            report(player.currentPosition, isPlaying)
         } else if (isPlaying) {
             init()
         }
@@ -111,37 +163,38 @@ class TrackActivityPlaybackListener(
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (playbackState == Player.STATE_ENDED) {
             Timber.v("onPlaybackStateChanged STATE_ENDED")
-            saveActivity(player.duration)
+            report(player.duration, player.isPlaying)
         }
     }
 
-    private fun saveActivity(position: Long) {
+    /** Sends a progress report with what the player said on the main thread. */
+    private fun report(
+        position: Long,
+        playing: Boolean,
+    ) {
+        if (released.get()) return
+        lastReportedPosition = position
+        quietTicks = 0
+        if (position <= 0) return
         launch("saveActivity") {
             getState.invoke()?.let { state ->
-                val calcPosition =
-                    withContext(WholphinDispatchers.Main) {
-                        (if (position >= 0) position else player.currentPosition)
-                    }
-                if (calcPosition > 0) {
-                    val isPaused = withContext(WholphinDispatchers.Main) { !player.isPlaying }
-                    Timber.v("saveActivity: itemId=${state.itemId}, pos=$calcPosition")
-                    api.playStateApi.reportPlaybackProgress(
-                        PlaybackProgressInfo(
-                            itemId = state.itemId,
-                            positionTicks = calcPosition.milliseconds.inWholeTicks,
-                            canSeek = true,
-                            isPaused = isPaused,
-                            isMuted = false,
-                            playMethod = state.playMethod,
-                            repeatMode = RepeatMode.REPEAT_NONE,
-                            playbackOrder = PlaybackOrder.DEFAULT,
-                            audioStreamIndex = state.audioStreamIndex,
-                            subtitleStreamIndex = state.subtitleStreamIndex,
-                            playSessionId = state.playSessionId,
-                            liveStreamId = state.liveStreamId,
-                        ),
-                    )
-                }
+                Timber.v("saveActivity: itemId=${state.itemId}, pos=$position")
+                api.playStateApi.reportPlaybackProgress(
+                    PlaybackProgressInfo(
+                        itemId = state.itemId,
+                        positionTicks = position.milliseconds.inWholeTicks,
+                        canSeek = true,
+                        isPaused = !playing,
+                        isMuted = false,
+                        playMethod = state.playMethod,
+                        repeatMode = RepeatMode.REPEAT_NONE,
+                        playbackOrder = PlaybackOrder.DEFAULT,
+                        audioStreamIndex = state.audioStreamIndex,
+                        subtitleStreamIndex = state.subtitleStreamIndex,
+                        playSessionId = state.playSessionId,
+                        liveStreamId = state.liveStreamId,
+                    ),
+                )
             }
         }
     }
@@ -149,20 +202,26 @@ class TrackActivityPlaybackListener(
     private fun launch(
         name: String,
         block: suspend CoroutineScope.() -> Unit,
-    ) {
+    ): Job =
         coroutineScope.launchIO {
             try {
                 block.invoke(this)
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Timber.w(ex, "Exception during %s", name)
             }
         }
-    }
 
     companion object {
-        private const val TAG = "TrackActivityPlaybackListener"
+        /** How often progress is reported while playing. */
+        internal const val TICK_MS = 10_000L
 
-        private val TIMER by lazy { Timer("$TAG-timer", true) }
+        /** While paused in the same spot, a keep-alive goes out every this many ticks (60 s). */
+        internal const val KEEP_ALIVE_TICKS = 6
+
+        /** The same for a transcode or remux (30 s), see [keepAliveTicks]. */
+        internal const val TRANSCODE_KEEP_ALIVE_TICKS = 3
     }
 }
 

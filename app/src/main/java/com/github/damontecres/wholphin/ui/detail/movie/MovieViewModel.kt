@@ -11,6 +11,7 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Chapter
 import com.github.damontecres.wholphin.data.model.DiscoverItem
 import com.github.damontecres.wholphin.data.model.ItemPlayback
+import com.github.damontecres.wholphin.data.model.LocalTrailer
 import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.data.model.Trailer
 import com.github.damontecres.wholphin.services.BackdropService
@@ -27,9 +28,14 @@ import com.github.damontecres.wholphin.services.TrailerService
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.deleteItem
 import com.github.damontecres.wholphin.ui.ItemRowFields
+import com.github.damontecres.wholphin.ui.detail.PAGE_SETTLE_MS
+import com.github.damontecres.wholphin.ui.detail.ifDone
+import com.github.damontecres.wholphin.ui.detail.lazyLocalTrailers
+import com.github.damontecres.wholphin.ui.detail.loadAsync
+import com.github.damontecres.wholphin.ui.detail.mergeTrailers
+import com.github.damontecres.wholphin.ui.detail.publishTogether
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
-import com.github.damontecres.wholphin.ui.letNotEmpty
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.showToast
 import com.github.damontecres.wholphin.util.DataLoadingState
@@ -38,7 +44,9 @@ import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -81,15 +89,17 @@ class MovieViewModel
         private val _state = MutableStateFlow(MovieState())
         val state: StateFlow<MovieState> = _state
 
+        /** Set once the film has been shown: resumes before that change nothing. */
+        @Volatile
+        private var shown = false
+        private var resumes = 0
+
+        /** The film's own trailer files: loaded with the shelves, or sooner if the trailer button is pressed. */
+        @Volatile
+        private var localTrailers: Deferred<List<Trailer>>? = null
+
         init {
-            init()
-            viewModelScope.launchDefault {
-                mediaManagementService.collectCanDelete(state.map { it.movie }) { canDelete ->
-                    _state.update {
-                        it.copy(canDelete = canDelete)
-                    }
-                }
-            }
+            viewModelScope.launchDefault { load() }
         }
 
         private suspend fun getMovie(): BaseItem {
@@ -100,69 +110,65 @@ class MovieViewModel
             return item
         }
 
-        fun init(): Job =
+        private suspend fun load() {
+            val movie =
+                try {
+                    getMovie()
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.e(ex, "Failed to fetch movie %s", itemId)
+                    _state.update { it.copy(loading = DataLoadingState.Error(ex)) }
+                    return
+                }
+            val chosenStreams =
+                itemPlaybackRepository.getSelectedTracks(
+                    itemId,
+                    movie,
+                    userPreferencesService.getCurrent(),
+                )
+            val remoteTrailers = trailerService.getRemoteTrailers(movie)
+            val chapters = Chapter.fromDto(movie.data)
+            val local = viewModelScope.lazyLocalTrailers(trailerService, movie)
+            localTrailers = local
+            _state.update {
+                it.copy(
+                    loading = DataLoadingState.Success(movie),
+                    chosenStreams = chosenStreams,
+                    trailers = mergeTrailers(it.trailers, emptyList(), remoteTrailers),
+                    // The trailer button keeps its place while the film's own trailers load.
+                    trailersPending = local != null,
+                    chapters = chapters,
+                )
+            }
+            shown = true
+            backdropService.submit(movie)
+            loadShelves(movie, remoteTrailers, local)
+            // From here on, changes to the film or the media management setting still reach the page.
             viewModelScope.launchDefault {
-                val movie =
-                    try {
-                        getMovie()
-                    } catch (ex: Exception) {
-                        Timber.e(ex, "Failed to fetch movie %s", itemId)
-                        _state.update { it.copy(loading = DataLoadingState.Error(ex)) }
-                        return@launchDefault
-                    }
-                val chosenStreams =
-                    itemPlaybackRepository.getSelectedTracks(
-                        itemId,
-                        movie,
-                        userPreferencesService.getCurrent(),
-                    )
-                val remoteTrailers = trailerService.getRemoteTrailers(movie)
-                val chapters = Chapter.fromDto(movie.data)
-                _state.update {
-                    it.copy(
-                        loading = DataLoadingState.Success(movie),
-                        chosenStreams = chosenStreams,
-                        trailers = remoteTrailers,
-                        chapters = chapters,
-                    )
+                mediaManagementService.collectCanDelete(state.map { it.movie }) { canDelete ->
+                    _state.update { it.copy(canDelete = canDelete) }
                 }
-                backdropService.submit(movie)
-                viewModelScope.launchIO {
-                    trailerService.getLocalTrailers(movie).letNotEmpty { localTrailers ->
-                        _state.update {
-                            it.copy(
-                                trailers = localTrailers + remoteTrailers,
-                            )
-                        }
-                    }
-                }
-                viewModelScope.launchIO {
-                    val people = peopleFavorites.getPeopleFor(movie)
-                    _state.update {
-                        it.copy(
-                            people = people,
-                        )
-                    }
-                }
-                viewModelScope.launchIO {
-                    val extras = extrasService.getExtras(itemId)
-                    _state.update {
-                        it.copy(
-                            extras = extras,
-                        )
-                    }
-                }
-                viewModelScope.launchIO {
-                    val results = seerrService.similar(movie).orEmpty()
-                    _state.update {
-                        it.copy(
-                            discovered = results,
-                        )
-                    }
-                }
+            }
+        }
 
+        /**
+         * Loads everything under the hero once the page has settled and shows it in one update
+         * (see [publishTogether]). Returns after that first update.
+         */
+        private suspend fun loadShelves(
+            movie: BaseItem,
+            remoteTrailers: List<Trailer>,
+            local: Deferred<List<Trailer>>?,
+        ) {
+            delay(PAGE_SETTLE_MS)
+            val scope = viewModelScope
+            local?.start()
+            val people = scope.loadAsync("people") { peopleFavorites.getPeopleFor(movie) }
+            val extras = scope.loadAsync("extras") { extrasService.getExtras(itemId) }
+            val similar =
                 if (state.value.similar.isEmpty()) {
-                    val similar =
+                    scope.loadAsync("similar") {
                         api.libraryApi
                             .getSimilarItems(
                                 GetSimilarItemsRequest(
@@ -173,10 +179,72 @@ class MovieViewModel
                                 ),
                             ).content.items
                             .map { BaseItem(it) }
-
-                    _state.update { it.copy(similar = similar) }
+                    }
+                } else {
+                    null
+                }
+            val discovered = scope.loadAsync("discover") { seerrService.similar(movie).orEmpty() }
+            val canDelete = scope.loadAsync("canDelete") { mediaManagementService.canDelete(movie) }
+            publishTogether(scope, listOfNotNull(local, people, extras, similar, discovered, canDelete)) {
+                val localNow = local?.ifDone()
+                val peopleNow = people.ifDone()
+                val extrasNow = extras.ifDone()
+                val similarNow = similar?.ifDone()
+                val discoveredNow = discovered.ifDone()
+                val canDeleteNow = canDelete.ifDone()
+                _state.update { s ->
+                    s.copy(
+                        people = peopleNow ?: s.people,
+                        extras = extrasNow ?: s.extras,
+                        similar = similarNow ?: s.similar,
+                        discovered = discoveredNow ?: s.discovered,
+                        canDelete = canDeleteNow ?: s.canDelete,
+                        trailers = localNow?.let { mergeTrailers(s.trailers, it, remoteTrailers) } ?: s.trailers,
+                        trailersPending = local != null && localNow == null,
+                    )
                 }
             }
+        }
+
+        /**
+         * Called each time the page resumes. The first resume comes as the page opens, and
+         * resumes before the film has been shown find nothing to refresh, so those do nothing.
+         * Later ones (back from playing, or from a related title) refetch only the film and its
+         * chosen tracks, as progress may have changed; the shelves and trailers stay as they are.
+         */
+        fun onResume() {
+            if (resumes++ == 0 || !shown) return
+            viewModelScope.launchDefault {
+                val movie =
+                    try {
+                        getMovie()
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Timber.w(ex, "Failed to refresh movie %s", itemId)
+                        return@launchDefault
+                    }
+                val chosenStreams =
+                    itemPlaybackRepository.getSelectedTracks(
+                        itemId,
+                        movie,
+                        userPreferencesService.getCurrent(),
+                    )
+                _state.update {
+                    it.copy(loading = DataLoadingState.Success(movie), chosenStreams = chosenStreams)
+                }
+            }
+        }
+
+        /**
+         * All the trailers, waiting for the film's own ones if they are still loading (the trailer
+         * button pressed before they arrived).
+         */
+        suspend fun awaitTrailers(): List<Trailer> {
+            val local = localTrailers?.await().orEmpty()
+            val current = state.value.trailers
+            return mergeTrailers(current, local, current.filterNot { it is LocalTrailer })
+        }
 
         fun setWatched(
             itemId: UUID,
@@ -302,6 +370,8 @@ data class MovieState(
     val discovered: List<DiscoverItem> = emptyList(),
     val chosenStreams: ChosenStreams? = null,
     val canDelete: Boolean = false,
+    /** The film has trailer files of its own that are still loading. */
+    val trailersPending: Boolean = false,
 ) {
     val movie: BaseItem? = (loading as? DataLoadingState.Success<BaseItem>)?.data
 }

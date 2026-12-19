@@ -339,13 +339,15 @@
     <string name="stereo_mix_on_device_off">The server mixes and re-encodes it</string>
     <string name="enhance_dialogue">Enhance Dialogue</string>
     <string name="original_stereo_mix">The film\'s own stereo mix</string>
-    <string name="enhance_dialogue_on">Clearer voices, louder sound held under clipping</string>
+    <string name="enhance_dialogue_on">Clearer voices, with loud scenes kept from distorting</string>
     <string name="enhance_dialogue_off">A plain stereo mix</string>
+    <string name="needs_always_mix_to_stereo">Needs Always Mix to Stereo</string>
+    <string name="needs_ffmpeg">Needs FFmpeg</string>
     <string name="ffmpeg_extension_pref">FFmpeg Decoders</string>
     <string name="global_content_scale">Default Content Scale</string>
     <string name="install_update">Install Update</string>
     <string name="installed_version">Version</string>
-    <string name="max_homepage_items">Max items on home page rows</string>
+    <string name="max_homepage_items">Home Row Length</string>
     <string name="nav_drawer_pins_summary">Choose the default items to show, others will be hidden</string>
     <string name="nav_drawer_pins">Customize Sidebar</string>
     <string name="nav_drawer_switch_on_focus_summary_off">Click to switch pages</string>
@@ -418,7 +420,8 @@
     <string name="pin_too_short">PIN must be 4 keys or longer</string>
     <string name="will_remove_pin">Will remove PIN</string>
     <string name="pin_digits_hint">[0–9]</string>
-    <string name="image_cache_size">Image Disk Cache Size (MB)</string>
+    <string name="image_cache_size">Image Cache Size</string>
+    <string name="image_cache_size_summary">Takes effect next time Glassfin starts</string>
     <string name="disable_audio_offload">Disable Audio Hardware Offload</string>
     <string name="disable_audio_offload_summary">Disabling offloading audio decoding may fix playback freezes on some devices</string>
     <string name="hdr_formats">HDR Formats</string>
@@ -591,7 +594,7 @@
     <string name="display_presets_description">Built-in presets to quickly style all rows</string>
     <string name="customize_home_summary">Choose rows and images on the home page</string>
     <string name="prefer_ac3_for_surround_summary"><![CDATA[Transcode non-stereo audio to AC3/Dolby Digital]]></string>
-    <string name="prefer_ac3_for_surround">Use AC3 for surround sound audio</string>
+    <string name="prefer_ac3_for_surround">Convert Surround to Dolby Digital</string>
     <string name="start_after">Start After</string>
     <string name="animate">Animate</string>
     <string name="max_age_rating">Max Age Rating</string>
@@ -663,13 +666,20 @@
         <item>@string/content_scale_fill_height</item>
     </string-array>
 
-    <string name="ffmpeg_fallback">Only use FFmpeg if no built-in decoder exists</string>
-    <string name="ffmpeg_prefer">Prefer to use FFmpeg over built-in decoders</string>
-    <string name="ffmpeg_never">Never use FFmpeg decoders</string>
+    <string name="ffmpeg_fallback">Automatic</string>
+    <string name="ffmpeg_fallback_summary">Used for the stereo mix on this TV</string>
+    <string name="ffmpeg_prefer">Always</string>
+    <string name="ffmpeg_never">Off</string>
+    <string name="ffmpeg_never_summary">The server mixes surround, and Mix to Stereo on This TV turns off</string>
     <string-array name="ffmpeg_extension_options">
         <item>@string/ffmpeg_fallback</item>
         <item>@string/ffmpeg_prefer</item>
         <item>@string/ffmpeg_never</item>
+    </string-array>
+    <string-array name="ffmpeg_extension_options_summaries">
+        <item>@string/ffmpeg_fallback_summary</item>
+        <item></item>
+        <item>@string/ffmpeg_never_summary</item>
     </string-array>
 
     <string name="next_up_playback_end">At the End</string>
@@ -846,9 +856,9 @@
     <string name="studios_in">Studios in %1$s</string>
     <string name="last_played">Last Played</string>
     <string name="system_default">System Default</string>
-    <string name="ass_subtitle_mode_libass">Direct play with libass</string>
-    <string name="ass_subtitle_mode_exoplayer">Direct play with ExoPlayer built-in</string>
-    <string name="ass_subtitle_mode_transcode">Burn in/transcode on server</string>
+    <string name="ass_subtitle_mode_libass">Full Styling</string>
+    <string name="ass_subtitle_mode_exoplayer">Basic Styling</string>
+    <string name="ass_subtitle_mode_transcode">Burned In by Server</string>
     <string name="ass_subtitle_playback">SSA/ASS Subtitles</string>
     <string name="cinema_mode">Cinema Mode</string>
     <string name="show_more">Show %1$s More</string>
@@ -869,10 +879,13 @@
         <item>@string/ass_subtitle_mode_transcode</item>
     </array>
     <array name="ass_subtitle_modes_summary">
-        <item>@string/default_track</item>
-        <item></item><!-- Intentionally blank -->
-        <item></item><!-- Intentionally blank -->
+        <item>@string/ass_subtitle_mode_libass_summary</item>
+        <item>@string/ass_subtitle_mode_exoplayer_summary</item>
+        <item>@string/ass_subtitle_mode_transcode_summary</item>
     </array>
+    <string name="ass_subtitle_mode_libass_summary">Default. Plays them directly on this TV, with their fonts, colors and positions</string>
+    <string name="ass_subtitle_mode_exoplayer_summary">Plays them directly as plain text, without their styling</string>
+    <string name="ass_subtitle_mode_transcode_summary">The server draws them into the picture, so it has to convert the video</string>
     <string name="stars">Stars</string>
     <string name="tomatoes">Tomatoes</string>
     <string name="sort">Sort</string>
@@ -886,6 +899,7 @@
     <string name="production_status">Production Status</string>
     <string name="different_for_hdr">Use Different Style for HDR</string>
     <string name="experimental_settings">Experimental Settings</string>
+    <string name="experimental_features">Experimental Features</string>
     <string name="confirm_enable_experimental_title">Enable experimental settings?</string>
     <string name="confirm_enable_experimental_body">Experimental settings may be unstable!\n\n These may removed or changed in any release.</string>
     <string name="video_tunneling">Video Tunneling</string>
@@ -955,7 +969,7 @@
     <string name="photo_albums">Photo Albums</string>
     <string name="no_favorites_found">No favorites found!</string>
     <string name="remove_from_playlist">Remove from Playlist</string>
-    <string name="login_credentials_expired">Credentials expired, please login in again</string>
+    <string name="login_credentials_expired">Your sign-in has expired. Please sign in again.</string>
     <string name="login_not_authorized">You are not authorized to access the server at this time</string>
     <string name="max_resolution">Max Resolution</string>
 

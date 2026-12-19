@@ -21,6 +21,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.datastore.core.DataStore
@@ -55,6 +57,7 @@ import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.UserSwitchListener
 import com.github.damontecres.wholphin.services.hilt.AuthOkHttpClient
 import com.github.damontecres.wholphin.services.tvprovider.TvProviderSchedulerService
+import com.github.damontecres.wholphin.ui.AccessibilityGate
 import com.github.damontecres.wholphin.ui.CoilConfig
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
 import com.github.damontecres.wholphin.ui.collectLatestIn
@@ -73,6 +76,7 @@ import com.github.damontecres.wholphin.util.requestSerializersModule
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -85,8 +89,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import timber.log.Timber
+import java.lang.ref.WeakReference
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @AndroidEntryPoint
 class MainActivity : AppCompatActivity() {
@@ -153,6 +159,16 @@ class MainActivity : AppCompatActivity() {
     private var signInAuto = true
     private var playerBackend: PlayerBackend? = null
 
+    // Glassfin: Back on a page another app opened sends Glassfin to the back, showing that app
+    // again. Glassfin isn't finished, so it stays warm.
+    private val exitToCaller: () -> Unit = { runOnUiThread { moveTaskToBack(true) } }
+
+    // Set when Glassfin starts another app's activity (a trailer, an external player), so the
+    // stop that follows isn't taken as the viewer leaving.
+    private var startedOtherActivity = false
+
+    private var accessibilityGate: AccessibilityGate? = null
+
     private val json =
         Json {
             classDiscriminator = "_type"
@@ -162,7 +178,8 @@ class MainActivity : AppCompatActivity() {
     @OptIn(ExperimentalTvMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        instance = this
+        instanceRef = WeakReference(this)
+        navigationManager.onExit = exitToCaller
         Timber.i("MainActivity.onCreate: savedInstanceState is null=${savedInstanceState == null}")
         lifecycle.addObserver(playbackLifecycleObserver)
 
@@ -191,8 +208,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             navigationManager.backStack = NavBackStack(*backStack.toTypedArray())
+            if ((navigationManager.exitAt ?: 0) > backStack.lastIndex) navigationManager.exitAt = null
         } else {
             navigationManager.backStack = NavBackStack(Destination.Home())
+            navigationManager.exitAt = null
         }
 
         viewModel.serverRepository.currentUserFlow
@@ -228,7 +247,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         viewModel.appStart(intent)
-        com.github.damontecres.wholphin.ui.glass.GlassSounds.init(this)
+        // Glassfin: navigation sounds are off by default, so only their setting is read here; the
+        // sound pool is built off the main thread when they are on.
+        com.github.damontecres.wholphin.ui.glass.GlassSounds.loadSetting(this)
+        if (com.github.damontecres.wholphin.ui.glass.GlassSounds.enabled) {
+            com.github.damontecres.wholphin.ui.glass.GlassSounds.initInBackground(this)
+        }
         com.github.damontecres.wholphin.ui.glass.GlassDebug.register(this)
         setContent {
             MaterialTheme(colorScheme = PurpleThemeColors.darkScheme) {
@@ -295,6 +319,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        accessibilityGate = AccessibilityGate(this).also { it.install(lifecycleScope) }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -316,9 +341,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Glassfin: the remote's mic button sends Search. When the page doesn't take it itself (the
+    // Search page does, to dictate), it opens Search listening, as the sidebar's Search would.
+    // In the player and before sign-in it does what it always did (the TV's assistant).
+    override fun onSearchRequested(): Boolean {
+        val signedIn = setupNavigationManager.backStack.lastOrNull() is SetupDestination.AppContent
+        val top = navigationManager.backStack.lastOrNull()
+        val inPlayer = top is Destination.Playback || top is Destination.PlaybackList || top is Destination.Slideshow
+        if (!signedIn || inPlayer) return super.onSearchRequested()
+        Timber.i("Mic: Search, listening")
+        if (top !is Destination.Search) navigationManager.navigateToFromDrawer(Destination.Search(listen = true))
+        return true
+    }
+
     override fun onResume() {
         super.onResume()
         Timber.d("onResume")
+        startedOtherActivity = false
+        accessibilityGate?.refresh()
         viewModel.appResume()
         lifecycleScope.launchDefault {
             screensaverService.pulse()
@@ -343,6 +383,11 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         Timber.d("onStop")
         screensaverService.stop(true)
+        // Glassfin: after a page another app opened (Back has returned there, or Home was
+        // pressed), Glassfin goes back to its Home, kept loaded, for the next time it opens.
+        if (!startedOtherActivity && !isChangingConfigurations && navigationManager.endHandOff()) {
+            Timber.i("Hand-off over: back to Home")
+        }
         tvProviderSchedulerService.launchOneTimeRefresh()
     }
 
@@ -394,6 +439,22 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         Timber.d("onDestroy")
+        if (navigationManager.onExit === exitToCaller) navigationManager.onExit = null
+        if (instanceRef?.get() === this) instanceRef = null
+        accessibilityGate?.release()
+        accessibilityGate = null
+    }
+
+    @Deprecated("Deprecated in ComponentActivity")
+    @Suppress("DEPRECATION")
+    override fun startActivityForResult(
+        intent: Intent,
+        requestCode: Int,
+        options: Bundle?,
+    ) {
+        // Every way of starting an activity ends here
+        startedOtherActivity = true
+        super.startActivityForResult(intent, requestCode, options)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -429,8 +490,10 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_BACK_STACK = "backStack"
         private const val KEY_EXTERNAL_PLAYER = "extPlayer"
 
-        lateinit var instance: MainActivity
-            private set
+        private var instanceRef: WeakReference<MainActivity>? = null
+
+        /** The current activity, if any. Held weakly, so a destroyed activity can be freed. */
+        val instance: MainActivity? get() = instanceRef?.get()
     }
 }
 
@@ -447,8 +510,10 @@ class MainActivityViewModel
         private val backdropService: BackdropService,
         private val appUpgradeHandler: AppUpgradeHandler,
         private val intentService: IntentService,
+        private val voiceInputManager: com.github.damontecres.wholphin.ui.components.VoiceInputManager,
     ) : ViewModel() {
         private val mutex = Mutex()
+        private var codecWarmUp: Job? = null
 
         fun appStart(intent: Intent?) {
             viewModelScope.launchDefault {
@@ -481,9 +546,18 @@ class MainActivityViewModel
                     }
                 }
             }
-            viewModelScope.launchDefault {
-                // Create the mediaCodecCapabilitiesTest if needed
-                deviceProfileService.mediaCodecCapabilitiesTest.supportsAVC()
+            if (codecWarmUp == null) {
+                codecWarmUp =
+                    viewModelScope.launchDefault {
+                        // Glassfin: the codec list scan (many calls into the media service) waits
+                        // until the signed-in pages have been up a few seconds, so it doesn't
+                        // compete with the first page load. Its result stays cached for the first
+                        // playback, which runs it itself if it comes sooner.
+                        snapshotFlow { setupNavigationManager.backStack.lastOrNull() is SetupDestination.AppContent }
+                            .first { it }
+                        delay(CODEC_WARM_UP_DELAY)
+                        deviceProfileService.mediaCodecCapabilitiesTest.supportsAVC()
+                    }
             }
         }
 
@@ -511,6 +585,18 @@ class MainActivityViewModel
             when (result) {
                 is IntentResult.Error -> {
                     val current = serverRepository.current.value
+                    if (current != null && !current.user.isProtected && intent.namesItem()) {
+                        // Glassfin: a title that can't be fetched (removed, or given a new id by
+                        // the server) keeps the session and the pages as they are, with a plain
+                        // message. A hand-off then returns to the app that sent it.
+                        Timber.w("Intent's title could not be opened: %s", result.message)
+                        if (setupNavigationManager.backStack.lastOrNull() !is SetupDestination.AppContent) {
+                            setupNavigationManager.navigateTo(SetupDestination.AppContent(current))
+                        }
+                        showToast(context, TITLE_NOT_FOUND)
+                        if (intent.isReturnHandOff()) navigationManager.onExit?.invoke()
+                        return true
+                    }
                     val destination =
                         if (current != null) {
                             SetupDestination.UserList(current.server)
@@ -525,19 +611,49 @@ class MainActivityViewModel
 
                 is IntentResult.Target -> {
                     val current = serverRepository.current.value
+                    val search = result.destinations.singleOrNull() as? Destination.Search
+                    val top = navigationManager.backStack.lastOrNull()
+                    if (search?.listen == true &&
+                        (top is Destination.Playback || top is Destination.PlaybackList || top is Destination.Slideshow)
+                    ) {
+                        // Glassfin: the mic during playback doesn't take you out of the film.
+                        Timber.i("Mic in the player: ignored")
+                        return true
+                    }
+                    if (search?.listen == true && top is Destination.Search &&
+                        setupNavigationManager.backStack.lastOrNull() is SetupDestination.AppContent
+                    ) {
+                        Timber.i("Mic on Search: listening")
+                        voiceInputManager.requestListen()
+                        return true
+                    }
                     if (current != null) {
                         Timber.i("Received valid intent, switching to AppContent")
+                        // Glassfin: a page another app opens for the viewer to come back from (a
+                        // title page or the player) sits on Home as it is, and Back on it returns
+                        // to that app.
+                        val handOff = search == null && result.addHomeToBackStack && intent.isReturnHandOff()
+                        withContext(WholphinDispatchers.Main) {
+                            // One snapshot, so no frame shows the stack half changed
+                            Snapshot.withMutableSnapshot {
+                                if (search != null || handOff) {
+                                    // Glassfin: Search sits on Home as it is (no reload), as the
+                                    // sidebar's Search does.
+                                    navigationManager.goToHome()
+                                } else if (result.addHomeToBackStack) {
+                                    navigationManager.reloadHome()
+                                } else {
+                                    navigationManager.backStack.clear()
+                                }
+                                navigationManager.backStack.addAll(result.destinations)
+                                navigationManager.exitAt =
+                                    if (handOff && result.destinations.isNotEmpty()) navigationManager.backStack.lastIndex else null
 
-                        if (result.addHomeToBackStack) {
-                            navigationManager.reloadHome()
-                        } else {
-                            navigationManager.backStack.clear()
+                                setupNavigationManager.navigateTo(
+                                    SetupDestination.AppContent(current),
+                                )
+                            }
                         }
-                        navigationManager.backStack.addAll(result.destinations)
-
-                        setupNavigationManager.navigateTo(
-                            SetupDestination.AppContent(current),
-                        )
                     } else {
                         // This should never happen, but just reset app state if it does
                         setupNavigationManager.navigateTo(SetupDestination.ServerList)
@@ -573,6 +689,7 @@ class MainActivityViewModel
             appUpgradeHandler.applyGlassfinDolbyVisionDefaults()
             appUpgradeHandler.applyGlassfinThemeMusicOff()
             appUpgradeHandler.applyGlassfinOneClickPause()
+            appUpgradeHandler.applyGlassfinNoLimitBitrate()
         }
 
         /**
@@ -600,6 +717,37 @@ class MainActivityViewModel
                 setupNavigationManager.navigateTo(restoredSession.destination)
             }
         }
+    }
+
+/** Text shown when a link names a title the server no longer has. */
+private const val TITLE_NOT_FOUND = "This title isn't in your library any more."
+
+private val CODEC_WARM_UP_DELAY = 5.seconds
+
+/** The extra (or link parameter) an app sets when Back should return to it. */
+@VisibleForTesting
+internal const val EXTRA_RETURN = "return"
+
+/** Whether the app that sent this wants Back on the page it opened to return to it. */
+private fun Intent?.isReturnHandOff(): Boolean =
+    readSafely {
+        getBooleanExtra(EXTRA_RETURN, false) ||
+            data?.takeIf { it.isHierarchical }?.getQueryParameter(EXTRA_RETURN) == "true"
+    }
+
+/** Whether this names a title to open (Glass Home's view and play links do). */
+private fun Intent?.namesItem(): Boolean =
+    readSafely {
+        getStringExtra(IntentService.INTENT_ITEM_ID) != null ||
+            data?.takeIf { it.isHierarchical }?.getQueryParameter(IntentService.INTENT_ITEM_ID) != null
+    }
+
+/** Another app's extras that can't be read count as absent. */
+private inline fun Intent?.readSafely(read: Intent.() -> Boolean): Boolean =
+    try {
+        this != null && read()
+    } catch (_: RuntimeException) {
+        false
     }
 
 private val Destination?.isPlayback: Boolean

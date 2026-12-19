@@ -365,6 +365,7 @@ fun DestinationContent(
             LaunchedEffect(Unit) { onClearBackdrop.invoke() }
             com.github.damontecres.wholphin.ui.glass.search.GlassSearchPage(
                 initialQuery = destination.query,
+                listen = destination.listen,
                 userPreferences = preferences,
                 modifier = modifier,
             )

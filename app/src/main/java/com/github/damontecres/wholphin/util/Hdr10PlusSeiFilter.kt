@@ -65,13 +65,17 @@ object Hdr10PlusSeiFilter {
             if (nalStart < 0 || nalStart >= end) {
                 break
             }
-            val nalEnd = findNalUnitEnd(data, nalStart, end)
             // nal_unit_type is the 6 bits after forbidden_zero_bit, H.265 section 7.3.1.2
             val nalUnitType = (data.get(nalStart).toInt() shr 1) and 0x3F
             if (nalUnitType <= MAX_VCL_NAL_UNIT_TYPE) {
-                // HDR10+ SEI messages precede the VCL NAL units, so stop scanning here
+                // HDR10+ SEI messages precede the VCL NAL units, so stop scanning here. The
+                // check comes before looking for the unit's end, so the picture slice, which is
+                // nearly all of the access unit, is never walked
                 break
             }
+            // Only the short units ahead of the slices (delimiter, parameter sets, SEI) are
+            // walked to their end
+            val nalEnd = findNalUnitEnd(data, nalStart, end)
             if (nalUnitType == NalUnitUtil.H265_NAL_UNIT_TYPE_PREFIX_SEI) {
                 masked += maskInSeiNalUnit(data, nalStart + 2, nalEnd)
             }

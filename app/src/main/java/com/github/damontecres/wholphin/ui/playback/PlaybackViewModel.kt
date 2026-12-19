@@ -3,6 +3,7 @@ package com.github.damontecres.wholphin.ui.playback
 import android.content.Context
 import android.media.MediaCodecList
 import android.os.Build
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.annotation.VisibleForTesting
@@ -25,14 +26,16 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaSession
+import coil3.decode.BlackholeDecoder
 import coil3.imageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
-import coil3.size.Size
 import com.github.damontecres.wholphin.data.ItemPlaybackDao
 import com.github.damontecres.wholphin.data.ItemPlaybackRepository
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Chapter
+import com.github.damontecres.wholphin.data.model.ItemPlayback
 import com.github.damontecres.wholphin.data.model.Playlist
 import com.github.damontecres.wholphin.data.model.PlaylistItem
 import com.github.damontecres.wholphin.data.model.SeriesTrackChoiceType
@@ -45,6 +48,7 @@ import com.github.damontecres.wholphin.preferences.SkipSegmentBehavior
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.preferences.enabled
 import com.github.damontecres.wholphin.preferences.updatePlaybackOverrides
+import com.github.damontecres.wholphin.util.audio.AudioSync
 import com.github.damontecres.wholphin.services.DatePlayedService
 import com.github.damontecres.wholphin.services.DeviceProfileService
 import com.github.damontecres.wholphin.services.ImageUrlService
@@ -87,13 +91,21 @@ import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -116,14 +128,17 @@ import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.api.client.extensions.videosApi
 import org.jellyfin.sdk.api.sockets.subscribe
 import org.jellyfin.sdk.model.DeviceInfo
+import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.MediaSegmentType
+import org.jellyfin.sdk.model.api.MediaSourceInfo
 import org.jellyfin.sdk.model.api.MediaStreamType
 import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod
 import org.jellyfin.sdk.model.api.MediaType
 import org.jellyfin.sdk.model.api.PlayMethod
 import org.jellyfin.sdk.model.api.PlaybackInfoDto
+import org.jellyfin.sdk.model.api.PlaybackInfoResponse
 import org.jellyfin.sdk.model.api.PlaystateCommand
 import org.jellyfin.sdk.model.api.PlaystateMessage
 import org.jellyfin.sdk.model.api.PlaystateRequest
@@ -208,6 +223,27 @@ class PlaybackViewModel
         var stereoMixActive: Boolean = false
             private set
 
+        /** Glassfin: the show (or film) Audio Sync is kept for, for what's playing now. */
+        private var audioSyncKey: String? = null
+
+        /** Glassfin: Audio Sync changed during this playback, by show (the preferences read here are a snapshot). */
+        private val audioSyncChanged = mutableMapOf<String, Int>()
+
+        /** Glassfin: Audio Sync for this show, from the Audio menu; applies at once and is kept for the show. */
+        fun setAudioSync(ms: Int) {
+            AudioSync.offsetMs = ms
+            val key = audioSyncKey ?: return
+            Timber.i("Audio Sync for %s: %d ms", key, ms)
+            audioSyncChanged[key] = ms
+            viewModelScope.launchIO {
+                userPreferencesService.updateAppPreferences { prefs ->
+                    prefs.updatePlaybackOverrides {
+                        if (ms == 0) removeAudioSyncMs(key) else putAudioSyncMs(key, ms)
+                    }
+                }
+            }
+        }
+
         /** Glassfin: tvOS's "Enhance Dialogue", from the Audio menu; applies at once and is kept. */
         fun setEnhanceDialogue(on: Boolean) {
             InAppStereoMix.enhanceDialogue = on
@@ -223,6 +259,36 @@ class PlaybackViewModel
         private var trackChangeListener: TracksChangedListener? = null
         private val jobs = mutableListOf<Job>()
         private var subscribeJob: Job? = null
+
+        /** Glassfin: whether the player is playing now, for work held back until playback is under way. */
+        private val playingNow = MutableStateFlow(false)
+
+        /** Glassfin: PlaybackInfo answers asked for ahead of need (see [PlaybackInfoCache]). */
+        private val playbackInfoCache = PlaybackInfoCache()
+        private var nextPrefetchItemId: UUID? = null
+        private var nextPrefetchAtMs = 0L
+        private var trickplayWarmJob: Job? = null
+
+        /** Glassfin: the TV's player, built while the item is fetched (see init); createPlayer waits for it. */
+        @Volatile
+        private var earlyPlayer: Deferred<Unit>? = null
+
+        /** Glassfin: adds what comes next to the queue; it waits for playback to be under way unless needed sooner. */
+        @Volatile
+        private var upNextBuild: Deferred<Unit>? = null
+
+        /** Glassfin: the player already let go of, so leaving twice doesn't release it twice. */
+        private var releasedPlayer: Player? = null
+
+        /** Glassfin: when the current item was asked for, for the start-up timings in the log; 0 once it shows. */
+        @Volatile
+        private var startedAtMs = 0L
+
+        /** Glassfin: logs how long after the item was asked for a step of its start finished. */
+        private fun logStart(step: String) {
+            val startedAt = startedAtMs
+            if (startedAt != 0L) Timber.i("Start: %s at %d ms", step, SystemClock.elapsedRealtime() - startedAt)
+        }
 
         private val isPlaylist = destination is Destination.PlaybackList
 
@@ -244,8 +310,15 @@ class PlaybackViewModel
                 }
         }
 
+        /**
+         * Lets go of the player: stops reporting (the stop report carries the position), then
+         * stops and releases it, see [releasePlayer]. Main thread only; a second call does nothing.
+         */
         private fun disconnectPlayer() {
-            if (this@PlaybackViewModel::player.isInitialized) {
+            trickplayWarmJob?.cancel()
+            if (this@PlaybackViewModel::player.isInitialized && releasedPlayer !== player) {
+                val player = player
+                releasedPlayer = player
                 player.removeListener(this@PlaybackViewModel)
                 (player as? ExoPlayer)?.removeAnalyticsListener(this@PlaybackViewModel)
 
@@ -256,10 +329,42 @@ class PlaybackViewModel
                 this@PlaybackViewModel.trackChangeListener?.let {
                     player.removeListener(it)
                 }
-                player.release()
-                mediaSession?.release()
+                playingNow.value = false
+                releasePlayer(
+                    player = player,
+                    assHandler = currentPlayer.value?.takeIf { it.player === player }?.assHandler,
+                    mediaSession = mediaSession,
+                )
+                mediaSession = null
             }
             jobs.forEach { it.cancel() }
+        }
+
+        /** The backend asked for: MPV for an item the TV's player failed on, else the page's or the setting's. */
+        private fun requestedBackend(itemId: UUID?): PlayerBackend =
+            PlayerBackend.MPV.takeIf { itemId != null && itemId == mpvFallbackItemId }
+                ?: (destination as? Destination.Playback)?.backend
+                ?: preferences.appPreferences.playbackPreferences.playerBackend
+
+        /** The backend that plays an item, see [requestedBackend]. */
+        private fun resolveBackend(
+            isHdr: Boolean,
+            is4k: Boolean,
+            itemId: UUID?,
+        ): PlayerBackend {
+            val softwareDecoding =
+                !preferences.appPreferences.playbackPreferences.mpvOptions.enableHardwareDecoding
+            return when (requestedBackend(itemId)) {
+                PlayerBackend.UNRECOGNIZED,
+                PlayerBackend.EXO_PLAYER,
+                -> PlayerBackend.EXO_PLAYER
+
+                PlayerBackend.MPV -> PlayerBackend.MPV
+
+                PlayerBackend.PREFER_MPV -> if (isHdr || (is4k && softwareDecoding)) PlayerBackend.EXO_PLAYER else PlayerBackend.MPV
+
+                PlayerBackend.EXTERNAL_PLAYER -> throw IllegalStateException("Cannot use this for external playback")
+            }
         }
 
         private suspend fun createPlayer(
@@ -267,25 +372,17 @@ class PlaybackViewModel
             is4k: Boolean,
             itemId: UUID? = null,
         ) {
-            val softwareDecoding =
-                !preferences.appPreferences.playbackPreferences.mpvOptions.enableHardwareDecoding
-            val requestBackend =
-                PlayerBackend.MPV.takeIf { itemId != null && itemId == mpvFallbackItemId }
-                    ?: (destination as? Destination.Playback)?.backend
-                    ?: preferences.appPreferences.playbackPreferences.playerBackend
-            val playerBackend =
-                when (requestBackend) {
-                    PlayerBackend.UNRECOGNIZED,
-                    PlayerBackend.EXO_PLAYER,
-                    -> PlayerBackend.EXO_PLAYER
+            val playerBackend = resolveBackend(isHdr, is4k, itemId)
+            // Glassfin: a player still being built ahead is finished first, so there is only ever one
+            earlyPlayer?.let {
+                earlyPlayer = null
+                it.await()
+            }
+            ensurePlayer(playerBackend)
+        }
 
-                    PlayerBackend.MPV -> PlayerBackend.MPV
-
-                    PlayerBackend.PREFER_MPV -> if (isHdr || (is4k && softwareDecoding)) PlayerBackend.EXO_PLAYER else PlayerBackend.MPV
-
-                    PlayerBackend.EXTERNAL_PLAYER -> throw IllegalStateException("Cannot use this for external playback")
-                }
-
+        /** Builds a player for [playerBackend], unless the one there already is one. */
+        private suspend fun ensurePlayer(playerBackend: PlayerBackend) {
             Timber.d("Selected backend: %s", playerBackend)
             val overrides = preferences.appPreferences.playbackPreferences.overrides
             stereoMixActive =
@@ -309,6 +406,7 @@ class PlaybackViewModel
                     PlayerInstance(playerCreation.player, playerBackend, playerCreation.assHandler)
                 }
                 configurePlayer()
+                logStart("player created")
             }
         }
 
@@ -329,6 +427,8 @@ class PlaybackViewModel
          * Initialize from the UI to start playback
          */
         private suspend fun init() {
+            val startedAt = SystemClock.elapsedRealtime()
+            startedAtMs = startedAt
             musicService.stop()
             this.preferences = userPreferencesService.getCurrent()
             val maxBitrate =
@@ -369,7 +469,26 @@ class PlaybackViewModel
                     }
                 }
             this.itemId = itemId
+            val cinemaMode = preferences.appPreferences.playbackPreferences.cinemaMode
+            // Glassfin: while the item is fetched, the TV's player is built (it doesn't depend on
+            // the item; MPV, or the TV's player only for HDR or 4K, has to wait for it) and a
+            // film's intros are asked for. The player is waited for only once the server has
+            // been asked how to play the item (see play()).
+            if (mpvFallbackItemId == null &&
+                requestedBackend(itemId).let { it == PlayerBackend.EXO_PLAYER || it == PlayerBackend.UNRECOGNIZED }
+            ) {
+                earlyPlayer = viewModelScope.async(WholphinDispatchers.IO) { ensurePlayer(PlayerBackend.EXO_PLAYER) }
+            }
+            val speculativeIntros =
+                if (destination is Destination.Playback && positionMs == 0L && cinemaMode) {
+                    viewModelScope.async(WholphinDispatchers.IO) { fetchIntros(itemId) }
+                } else {
+                    null
+                }
             val queriedItem = api.userLibraryApi.getItem(itemId).content
+            logStart("getItem")
+            // Intros asked for a series or collection are no use: those of its first item are
+            if (!queriedItem.type.playable) speculativeIntros?.cancel()
             val playlistItem =
                 if (queriedItem.type.playable) {
                     PlaylistItem.Media(BaseItem(queriedItem, false))
@@ -422,15 +541,12 @@ class PlaybackViewModel
 
             val intros =
                 // If not resuming playback & cinema mode is enabled, get potential intros
-                if (positionMs == 0L && preferences.appPreferences.playbackPreferences.cinemaMode) {
-                    api.userLibraryApi
-                        .getIntros(
-                            itemId = playlistItem.id,
-                            userId = serverRepository.currentUser?.id,
-                        ).content.items
-                        .map {
-                            PlaylistItem.Intro(BaseItem(it))
-                        }
+                if (positionMs == 0L && cinemaMode) {
+                    if (speculativeIntros != null && queriedItem.type.playable) {
+                        speculativeIntros.await()
+                    } else {
+                        fetchIntros(playlistItem.id)
+                    }
                 } else {
                     emptyList()
                 }
@@ -445,18 +561,50 @@ class PlaybackViewModel
                     playlistItem
                 }
 
+            // Glassfin: what comes next (up to a series' next 100 episodes, with all their
+            // streams) is a big answer to fetch and read, so it waits until playback has been
+            // under way for a moment rather than competing with its start. Anything that needs
+            // it sooner (the end of a short intro, a skip to the next item) builds it at once.
+            val upNext =
+                if (!isPlaylist) {
+                    viewModelScope.async(WholphinDispatchers.IO, start = CoroutineStart.LAZY) { addUpNext(queriedItem) }
+                } else {
+                    null
+                }
+            upNextBuild = upNext
+
             val played =
                 play(
                     firstItem,
                     positionMs,
                     forceTranscoding,
+                    startedAt,
                 )
             if (!played) {
                 playNextUp()
             }
 
-            if (!isPlaylist) {
-                val result = playlistCreator.createFrom(queriedItem)
+            if (upNext != null) {
+                viewModelScope.launchIO {
+                    playingNow.first { it }
+                    delay(UP_NEXT_DELAY_MS)
+                    upNext.start()
+                }
+            }
+            // Glassfin: the next item is got ready while Up Next shows
+            viewModelScope.launchDefault {
+                state
+                    .map { it.nextUp }
+                    .distinctUntilChanged()
+                    .filterNotNull()
+                    .collect { prefetchNext(it) }
+            }
+        }
+
+        /** Glassfin: adds what comes after [item] (a series' next episodes, a film's other parts) to the queue. */
+        private suspend fun addUpNext(item: BaseItemDto) {
+            try {
+                val result = playlistCreator.createFrom(item)
                 if (result is PlaylistCreationResult.Success && result.playlist.items.isNotEmpty()) {
                     _state.update {
                         it.copy(
@@ -464,8 +612,35 @@ class PlaybackViewModel
                         )
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.w(ex, "Couldn't get what comes next for %s", item.id)
             }
         }
+
+        /** Glassfin: waits for the queue of what comes next, building it now if playback hasn't got that far. */
+        private suspend fun awaitUpNext() {
+            upNextBuild?.await()
+        }
+
+        /** An item's intros (Cinema Mode). They are optional, so if the server can't say, there are none. */
+        private suspend fun fetchIntros(itemId: UUID): List<PlaylistItem.Intro> =
+            try {
+                api.userLibraryApi
+                    .getIntros(
+                        itemId = itemId,
+                        userId = serverRepository.currentUser?.id,
+                    ).content.items
+                    .map {
+                        PlaylistItem.Intro(BaseItem(it))
+                    }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.w(ex, "Couldn't get intros for %s", itemId)
+                emptyList()
+            }
 
         internal fun updateCurrentPlayback(block: (CurrentPlayback?) -> CurrentPlayback?) {
             _state.update {
@@ -476,17 +651,21 @@ class PlaybackViewModel
         /**
          * Play an item
          *
-         * @param currentItem the item to play
+         * @param playlistItem the item to play
          * @param positionMs the starting playback position in milliseconds
-         * @param itemPlayback the parameters for playback such chosen subtitle or audio streams
          * @param forceTranscoding whether the user has requested to force playback via transcoding
+         * @param startedAt when the item was asked for, for the start-up timings in the log
+         * @return false if the item can't be played at all and should be skipped; a failure to
+         * load it shows the error page instead
          */
         private suspend fun play(
             playlistItem: PlaylistItem,
             positionMs: Long,
             forceTranscoding: Boolean = this.forceTranscoding,
+            startedAt: Long = SystemClock.elapsedRealtime(),
         ): Boolean =
             withContext(WholphinDispatchers.IO) {
+                startedAtMs = startedAt
                 val item =
                     when (playlistItem) {
                         is PlaylistItem.Intro -> playlistItem.item
@@ -497,6 +676,7 @@ class PlaybackViewModel
 
                 // New item, so we can clear the media segment tracker & subtitle cues
                 resetSegmentState()
+                trickplayWarmJob?.cancel()
                 _state.update { it.copy(subtitleCues = emptyList()) }
 
                 viewModelScope.launchIO {
@@ -514,39 +694,25 @@ class PlaybackViewModel
                 }
                 this@PlaybackViewModel.currentItem = playlistItem
                 this@PlaybackViewModel.itemId = item.id
+                // Glassfin: the show's own Audio Sync (episodes share their series'), else none
+                val syncKey = (item.data.seriesId ?: item.id).toString()
+                audioSyncKey = syncKey
+                AudioSync.offsetMs =
+                    audioSyncChanged[syncKey]
+                        ?: preferences.appPreferences.playbackPreferences.overrides.audioSyncMsMap[syncKey]
+                        ?: 0
 
                 val isLiveTv = item.type == BaseItemKind.TV_CHANNEL
-                val base = item.data
+                // Glassfin: the item as fetched afresh while Up Next showed, if it was, so its
+                // streams are current and match what the server was asked then
+                val base = (if (isLiveTv) null else playbackInfoCache.freshItem(item.id)) ?: item.data
 
-                // Use the provided playback parameters or else check if the database has some
-                val itemPlayback =
-                    serverRepository.currentUser?.let { user ->
-                        itemPlaybackDao.getItem(user, base.id)?.let {
-                            Timber.v("Fetched itemPlayback from DB: %s", it)
-                            if (it.sourceId != null) {
-                                it
-                            } else {
-                                null
-                            }
-                        }
-                    }
-                val mediaSource =
-                    if (!isLiveTv) {
-                        streamChoiceService.chooseSource(base, itemPlayback)
-                    } else {
-                        null
-                    }
-
-                val audioStc =
-                    streamChoiceService.getSeriesTrackChoices(
-                        base,
-                        SeriesTrackChoiceType.AUDIO,
-                    )
-                val subtitleStc =
-                    streamChoiceService.getSeriesTrackChoices(
-                        base,
-                        SeriesTrackChoiceType.SUBTITLE,
-                    )
+                val choice = chooseStreams(base, isLiveTv)
+                val itemPlayback = choice.itemPlayback
+                val mediaSource = choice.mediaSource
+                val videoStream = choice.videoStream
+                val audioIndex = choice.audioIndex
+                val subtitleIndex = choice.subtitleIndex
 
                 if (mediaSource == null && !isLiveTv) {
                     showToast(
@@ -557,50 +723,26 @@ class PlaybackViewModel
                     return@withContext false
                 }
 
-                val videoStream =
-                    mediaSource
-                        ?.mediaStreams
-                        ?.firstOrNull { it.type == MediaStreamType.VIDEO }
-                        ?.let {
-                            val isHdr =
-                                it.videoRange == VideoRange.HDR ||
-                                    (it.videoRangeType != VideoRangeType.SDR && it.videoRangeType != VideoRangeType.UNKNOWN)
-                            // Often times 4k movies have a wider aspect ratio so the height is lower even though the width is still 3840
-                            val is4k = (it.width ?: 0) > 2560 || (it.height ?: 0) > 1440
-                            SimpleVideoStream(it.index, isHdr, is4k)
-                        }
+                // Glassfin: the server is asked how to play the item while its player is built;
+                // changeStreams then takes that answer
+                val playbackInfoKey =
+                    PlaybackInfoKey(
+                        itemId = item.id,
+                        sourceId = mediaSource?.id,
+                        audioIndex = audioIndex,
+                        subtitleIndex = subtitleIndex,
+                        maxBitrate = state.value.maxBitrate,
+                        backend = resolveBackend(videoStream?.hdr == true, videoStream?.is4k == true, item.id),
+                        enableDirectPlay = !forceTranscoding,
+                        enableDirectStream = !forceTranscoding,
+                    )
+                if (!playbackInfoCache.contains(playbackInfoKey)) prefetchPlaybackInfo(playbackInfoKey)
 
                 // Create the correct player for the media
                 createPlayer(videoStream?.hdr == true, videoStream?.is4k == true, item.id)
 
                 val subtitleStreams = mediaSource?.let { getSubtitleStreams(mediaSource) }.orEmpty()
                 val audioStreams = mediaSource?.let { getAudioStreams(mediaSource) }.orEmpty()
-                val audioResult =
-                    mediaSource?.let {
-                        streamChoiceService
-                            .chooseAudioStream(
-                                source = mediaSource,
-                                item = base,
-                                itemPlayback = itemPlayback,
-                                stc = audioStc,
-                                prefs = preferences,
-                            )
-                    }
-                val audioIndex = audioResult?.stream?.index
-
-                val subtitleIndex =
-                    mediaSource?.let {
-                        streamChoiceService
-                            .chooseSubtitleStream(
-                                item = base,
-                                source = mediaSource,
-                                audioStream = audioResult?.stream,
-                                itemPlayback = itemPlayback,
-                                stc = subtitleStc,
-                                prefs = preferences,
-                            )?.stream
-                            ?.index
-                    }
                 Timber.d(
                     "Selected mediaSource=%s, audioIndex=%s, subtitleIndex=%s",
                     mediaSource?.id,
@@ -610,23 +752,11 @@ class PlaybackViewModel
 
                 val trickPlayInfo =
                     mediaSource?.id?.let { sourceId ->
-                        item.data.trickplay
+                        base.trickplay
                             ?.get(sourceId)
                             ?.values
-                            ?.firstOrNull()
+                            ?.let(::pickTrickplayWidth)
                     }
-
-                trickPlayInfo?.let { trickplayInfo ->
-                    mediaSource.runTimeTicks?.ticks?.let { duration ->
-                        viewModelScope.launchIO {
-                            prefetchTrickplay(
-                                duration,
-                                trickplayInfo,
-                                mediaSource.id?.toUUIDOrNull(),
-                            )
-                        }
-                    }
-                }
 
                 val chapters = Chapter.fromDto(base)
                 _state.update {
@@ -645,25 +775,302 @@ class PlaybackViewModel
                         trickPlayInfo = trickPlayInfo,
                     )
                 }
-                withContext(WholphinDispatchers.Main) {
-                    changeStreams(
-                        item = item,
-                        audioIndex = audioIndex,
-                        subtitleIndex = subtitleIndex,
-                        positionMs = if (positionMs > 0) positionMs else C.TIME_UNSET,
-                        sourceId = mediaSource?.id,
-                        enableDirectPlay = !forceTranscoding,
-                        enableDirectStream = !forceTranscoding,
-                    )
-                    player.prepare()
-                    player.play()
+                val loaded =
+                    playLoaded {
+                        changeStreams(
+                            item = item,
+                            audioIndex = audioIndex,
+                            subtitleIndex = subtitleIndex,
+                            positionMs = if (positionMs > 0) positionMs else C.TIME_UNSET,
+                            sourceId = mediaSource?.id,
+                            enableDirectPlay = !forceTranscoding,
+                            enableDirectStream = !forceTranscoding,
+                        )
+                    }
+                if (loaded) {
+                    logStart("prepare")
+                    listenForSegments(item.id)
+                    if (trickPlayInfo != null) {
+                        warmTrickplayLater(
+                            itemId = item.id,
+                            info = trickPlayInfo,
+                            durationMs = (mediaSource?.runTimeTicks ?: base.runTimeTicks)?.ticks?.inWholeMilliseconds ?: 0L,
+                            mediaSourceId = mediaSource?.id?.toUUIDOrNull(),
+                        )
+                    }
                 }
-                listenForSegments(item.id)
                 return@withContext true
             }
 
+        /** What play() chose for an item: its source and streams, and the saved choices they came from. */
+        private class StreamChoice(
+            val itemPlayback: ItemPlayback?,
+            val mediaSource: MediaSourceInfo?,
+            val videoStream: SimpleVideoStream?,
+            val audioIndex: Int?,
+            val subtitleIndex: Int?,
+        )
+
+        /** Chooses the source and the audio and subtitle streams to play [base] with. */
+        private suspend fun chooseStreams(
+            base: BaseItemDto,
+            isLiveTv: Boolean,
+        ): StreamChoice {
+            // Use the provided playback parameters or else check if the database has some
+            val itemPlayback =
+                serverRepository.currentUser?.let { user ->
+                    itemPlaybackDao.getItem(user, base.id)?.let {
+                        Timber.v("Fetched itemPlayback from DB: %s", it)
+                        if (it.sourceId != null) {
+                            it
+                        } else {
+                            null
+                        }
+                    }
+                }
+            val mediaSource =
+                if (!isLiveTv) {
+                    streamChoiceService.chooseSource(base, itemPlayback)
+                } else {
+                    null
+                }
+
+            val audioStc =
+                streamChoiceService.getSeriesTrackChoices(
+                    base,
+                    SeriesTrackChoiceType.AUDIO,
+                )
+            val subtitleStc =
+                streamChoiceService.getSeriesTrackChoices(
+                    base,
+                    SeriesTrackChoiceType.SUBTITLE,
+                )
+
+            val videoStream =
+                mediaSource
+                    ?.mediaStreams
+                    ?.firstOrNull { it.type == MediaStreamType.VIDEO }
+                    ?.let {
+                        val isHdr =
+                            it.videoRange == VideoRange.HDR ||
+                                (it.videoRangeType != VideoRangeType.SDR && it.videoRangeType != VideoRangeType.UNKNOWN)
+                        // Often times 4k movies have a wider aspect ratio so the height is lower even though the width is still 3840
+                        val is4k = (it.width ?: 0) > 2560 || (it.height ?: 0) > 1440
+                        SimpleVideoStream(it.index, isHdr, is4k)
+                    }
+
+            val audioResult =
+                mediaSource?.let {
+                    streamChoiceService
+                        .chooseAudioStream(
+                            source = mediaSource,
+                            item = base,
+                            itemPlayback = itemPlayback,
+                            stc = audioStc,
+                            prefs = preferences,
+                        )
+                }
+
+            val subtitleIndex =
+                mediaSource?.let {
+                    streamChoiceService
+                        .chooseSubtitleStream(
+                            item = base,
+                            source = mediaSource,
+                            audioStream = audioResult?.stream,
+                            itemPlayback = itemPlayback,
+                            stc = subtitleStc,
+                            prefs = preferences,
+                        )?.stream
+                        ?.index
+                }
+            return StreamChoice(itemPlayback, mediaSource, videoStream, audioResult?.stream?.index, subtitleIndex)
+        }
+
+        /**
+         * Glassfin: plays what [load] (a [changeStreams] call) set up. If it couldn't set anything
+         * up, the error page shows instead and nothing is started.
+         *
+         * @return whether it loaded
+         */
+        private suspend fun playLoaded(load: suspend () -> Boolean): Boolean {
+            val loaded =
+                try {
+                    load()
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.e(ex, "Couldn't load the stream")
+                    showPlaybackError(LoadingState.Error("Unable to start playback", ex))
+                    false
+                }
+            if (loaded) {
+                onMain {
+                    // A player let go of while this loaded (the page was left or the app sent to
+                    // the background) stays stopped until its delayed release, rather than
+                    // starting to play with nobody watching
+                    if (releasedPlayer !== player) {
+                        player.prepare()
+                        player.play()
+                    } else {
+                        Timber.i("Not starting: the player was let go of while the item loaded")
+                    }
+                }
+            }
+            return loaded
+        }
+
+        /** Glassfin: shows [error] in place of the player, and stops the player so nothing plays behind it. */
+        private suspend fun showPlaybackError(error: LoadingState.Error) {
+            _state.update { it.copy(loading = error) }
+            onMain {
+                if (this@PlaybackViewModel::player.isInitialized) player.stop()
+            }
+        }
+
+        /** Glassfin: asks the server how to play [key] ahead of need (see [PlaybackInfoCache]). */
+        private fun prefetchPlaybackInfo(
+            key: PlaybackInfoKey,
+            item: BaseItemDto? = null,
+        ) {
+            playbackInfoCache.put(key, viewModelScope.async(WholphinDispatchers.IO) { fetchPlaybackInfo(key) }, item)
+        }
+
+        /** Asks the server how to play an item, with what [key] holds. */
+        private suspend fun fetchPlaybackInfo(key: PlaybackInfoKey): PlaybackInfoResponse =
+            api.mediaInfoApi
+                .getPostedPlaybackInfo(
+                    key.itemId,
+                    PlaybackInfoDto(
+                        startTimeTicks = null,
+                        deviceProfile =
+                            if (key.backend == PlayerBackend.EXO_PLAYER) {
+                                deviceProfileService.getOrCreateDeviceProfile(
+                                    preferences.appPreferences,
+                                    serverRepository.currentServer?.serverVersion,
+                                )
+                            } else {
+                                mpvDeviceProfile
+                            },
+                        maxAudioChannels = null,
+                        audioStreamIndex = key.audioIndex,
+                        subtitleStreamIndex = key.subtitleIndex,
+                        mediaSourceId = key.sourceId,
+                        alwaysBurnInSubtitleWhenTranscoding = false,
+                        maxStreamingBitrate = key.maxBitrate.toInt(),
+                        enableDirectPlay = key.enableDirectPlay,
+                        enableDirectStream = key.enableDirectStream,
+                        allowVideoStreamCopy = key.enableDirectStream,
+                        allowAudioStreamCopy = key.enableDirectStream,
+                        enableTranscoding = true,
+                        autoOpenLiveStream = true,
+                    ),
+                ).content
+
+        /** Glassfin: the answer asked for ahead for exactly [key], if there is a good one. */
+        private suspend fun takePrefetchedPlaybackInfo(key: PlaybackInfoKey): PlaybackInfoResponse? {
+            val answer = playbackInfoCache.take(key) ?: return null
+            return try {
+                answer.await().takeIf { it.errorCode == null }?.also {
+                    Timber.i("PlaybackInfo for %s was asked for ahead", key.itemId)
+                }
+            } catch (ex: CancellationException) {
+                // The answer was dropped; asking again is fine unless this was cancelled itself
+                currentCoroutineContext().ensureActive()
+                null
+            } catch (ex: Exception) {
+                Timber.w(ex, "PlaybackInfo asked for ahead failed, asking again")
+                null
+            }
+        }
+
+        /**
+         * Glassfin: when Up Next shows or the end credits start, the next item is fetched afresh and
+         * the server asked how to play it, so it starts sooner. play() uses both when its choice of
+         * streams comes out the same; a later call for the same item within a while does nothing.
+         */
+        @Synchronized
+        private fun prefetchNext(next: BaseItem) {
+            if (next.type == BaseItemKind.TV_CHANNEL || next.type !in supportItemKinds) return
+            val now = SystemClock.elapsedRealtime()
+            if (next.id == nextPrefetchItemId && now - nextPrefetchAtMs < NEXT_PREFETCH_REPEAT_MS) return
+            nextPrefetchItemId = next.id
+            nextPrefetchAtMs = now
+            viewModelScope.launchIO {
+                try {
+                    val fresh = api.userLibraryApi.getItem(next.id).content
+                    val choice = chooseStreams(fresh, isLiveTv = false)
+                    val source = choice.mediaSource ?: return@launchIO
+                    val key =
+                        PlaybackInfoKey(
+                            itemId = fresh.id,
+                            sourceId = source.id,
+                            audioIndex = choice.audioIndex,
+                            subtitleIndex = choice.subtitleIndex,
+                            maxBitrate = state.value.maxBitrate,
+                            backend = resolveBackend(choice.videoStream?.hdr == true, choice.videoStream?.is4k == true, fresh.id),
+                            enableDirectPlay = !forceTranscoding,
+                            enableDirectStream = !forceTranscoding,
+                        )
+                    Timber.i("Getting the next item ready: %s", fresh.id)
+                    prefetchPlaybackInfo(key, fresh)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Timber.w(ex, "Couldn't get the next item ready: %s", next.id)
+                }
+            }
+        }
+
+        /** Glassfin: waits until the player has been playing for [ms] in all; pauses don't count. */
+        private suspend fun awaitPlayingFor(ms: Long) {
+            var played = 0L
+            while (played < ms) {
+                playingNow.first { it }
+                delay(PLAY_CHECK_MS)
+                if (playingNow.value) played += PLAY_CHECK_MS
+            }
+        }
+
+        /**
+         * Glassfin: once the item has played for a while, its trickplay sheets are fetched into the
+         * image disk cache, one at a time and outward from where it is playing, so the seek preview
+         * loads them from disk. Nothing is decoded or kept in memory here; the memory cache has to
+         * stay off, or the empty result would be cached in place of the sheet.
+         */
+        private fun warmTrickplayLater(
+            itemId: UUID,
+            info: TrickplayInfo,
+            durationMs: Long,
+            mediaSourceId: UUID?,
+        ) {
+            trickplayWarmJob?.cancel()
+            trickplayWarmJob =
+                viewModelScope.launchIO {
+                    awaitPlayingFor(TRICKPLAY_WARM_AFTER_MS)
+                    val imageLoader = context.imageLoader
+                    if (imageLoader.diskCache == null) return@launchIO
+                    val count = trickplaySheetCount(info, durationMs)
+                    val current = trickplaySheetIndex(info, onMain { player.currentPosition })
+                    sheetsOutwardFrom(current, count).forEach { index ->
+                        imageLoader.execute(
+                            ImageRequest
+                                .Builder(context)
+                                .data(api.trickplayApi.getTrickplayTileImageUrl(itemId, info.width, index, mediaSourceId))
+                                .memoryCachePolicy(CachePolicy.DISABLED)
+                                .decoderFactory(BlackholeDecoder.Factory())
+                                .build(),
+                        )
+                    }
+                    Timber.d("Trickplay: %s sheets in the disk cache for %s", count, itemId)
+                }
+        }
+
         /**
          * Change which streams (ie audio or subtitle) are active
+         *
+         * @return true if the new streams are set up: switched in place, or a new media item set.
+         * When the server can't offer anything to play, the error page shows and this is false.
          */
         @OptIn(UnstableApi::class)
         internal suspend fun changeStreams(
@@ -675,7 +1082,7 @@ class PlaybackViewModel
             enableDirectPlay: Boolean = !this.forceTranscoding,
             enableDirectStream: Boolean = !this.forceTranscoding,
             maxBitrate: Long = this.state.value.maxBitrate,
-        ): Unit =
+        ): Boolean =
             withContext(WholphinDispatchers.IO) {
                 val itemId = item.id
 
@@ -695,7 +1102,7 @@ class PlaybackViewModel
                                 audioIndex = audioIndex,
                                 subtitleIndex = subtitleIndex,
                             )
-                        if (wasSuccessful) return@withContext
+                        if (wasSuccessful) return@withContext true
                     }
                 }
 
@@ -711,248 +1118,233 @@ class PlaybackViewModel
                 )
                 _state.update { it.copy(maxBitrate = maxBitrate) }
 
-                val response by
-                    api.mediaInfoApi
-                        .getPostedPlaybackInfo(
-                            itemId,
-                            PlaybackInfoDto(
-                                startTimeTicks = null,
-                                deviceProfile =
-                                    if (currentPlayer.value!!.backend == PlayerBackend.EXO_PLAYER) {
-                                        deviceProfileService.getOrCreateDeviceProfile(
-                                            preferences.appPreferences,
-                                            serverRepository.currentServer?.serverVersion,
-                                        )
-                                    } else {
-                                        mpvDeviceProfile
-                                    },
-                                maxAudioChannels = null,
-                                audioStreamIndex = audioIndex,
-                                subtitleStreamIndex = subtitleIndex,
-                                mediaSourceId = sourceId,
-                                alwaysBurnInSubtitleWhenTranscoding = false,
-                                maxStreamingBitrate = maxBitrate.toInt(),
-                                enableDirectPlay = enableDirectPlay,
-                                enableDirectStream = enableDirectStream,
-                                allowVideoStreamCopy = enableDirectStream,
-                                allowAudioStreamCopy = enableDirectStream,
-                                enableTranscoding = true,
-                                autoOpenLiveStream = true,
-                            ),
-                        )
+                val playbackInfoKey =
+                    PlaybackInfoKey(
+                        itemId = itemId,
+                        sourceId = sourceId,
+                        audioIndex = audioIndex,
+                        subtitleIndex = subtitleIndex,
+                        maxBitrate = maxBitrate,
+                        backend = currentPlayer.value!!.backend,
+                        enableDirectPlay = enableDirectPlay,
+                        enableDirectStream = enableDirectStream,
+                    )
+                val response = takePrefetchedPlaybackInfo(playbackInfoKey) ?: fetchPlaybackInfo(playbackInfoKey)
+                logStart("PlaybackInfo")
                 if (response.errorCode != null) {
                     Timber.e("Error in PostedPlaybackInfo: %s", response.errorCode)
-                    _state.update { it.copy(loading = LoadingState.Error(response.errorCode?.serialName)) }
-                    return@withContext
+                    showPlaybackError(LoadingState.Error(response.errorCode?.serialName))
+                    return@withContext false
                 }
                 val source = response.mediaSources.firstOrNull()
-                source?.let { source ->
-                    val mediaUrl =
-                        if (source.supportsDirectPlay) {
-                            if (source.isRemote && source.path.isNotNullOrBlank()) {
-                                Timber.i("Playback is remote for source: %s", source.id)
-                                source.path
-                            } else {
-                                api.videosApi.getVideoStreamUrl(
-                                    itemId = itemId,
-                                    mediaSourceId = source.id,
-                                    liveStreamId = source.liveStreamId,
-                                    static = true,
-                                    tag = source.eTag,
-                                    playSessionId = response.playSessionId,
-                                )
-                            }
-                        } else if (source.supportsDirectStream) {
-                            source.transcodingUrl?.let(api::createUrl)
+                if (source == null) {
+                    Timber.e("PostedPlaybackInfo has no media source for %s", itemId)
+                    showPlaybackError(LoadingState.Error("The server has nothing to play for this item"))
+                    return@withContext false
+                }
+                val mediaUrl =
+                    if (source.supportsDirectPlay) {
+                        if (source.isRemote && source.path.isNotNullOrBlank()) {
+                            Timber.i("Playback is remote for source: %s", source.id)
+                            source.path
                         } else {
-                            source.transcodingUrl?.let(api::createUrl)
-                        }
-                    if (mediaUrl.isNullOrBlank()) {
-                        _state.update {
-                            it.copy(
-                                loading =
-                                    LoadingState.Error(
-                                        "Unable to get media URL from the server. Do you have permission to view and/or transcode?",
-                                    ),
+                            api.videosApi.getVideoStreamUrl(
+                                itemId = itemId,
+                                mediaSourceId = source.id,
+                                liveStreamId = source.liveStreamId,
+                                static = true,
+                                tag = source.eTag,
+                                playSessionId = response.playSessionId,
                             )
                         }
-                        return@withContext
+                    } else if (source.supportsDirectStream) {
+                        source.transcodingUrl?.let(api::createUrl)
+                    } else {
+                        source.transcodingUrl?.let(api::createUrl)
                     }
-                    val transcodeType =
-                        when {
+                if (mediaUrl.isNullOrBlank()) {
+                    showPlaybackError(
+                        LoadingState.Error(
+                            "Unable to get media URL from the server. Do you have permission to view and/or transcode?",
+                        ),
+                    )
+                    return@withContext false
+                }
+                val transcodeType =
+                    when {
 //                        playerBackend == PlayerBackend.MPV -> PlayMethod.DIRECT_PLAY
-                            source.supportsDirectPlay -> PlayMethod.DIRECT_PLAY
+                        source.supportsDirectPlay -> PlayMethod.DIRECT_PLAY
 
-                            source.supportsDirectStream -> PlayMethod.DIRECT_STREAM
+                        source.supportsDirectStream -> PlayMethod.DIRECT_STREAM
 
-                            source.supportsTranscoding -> PlayMethod.TRANSCODE
+                        source.supportsTranscoding -> PlayMethod.TRANSCODE
 
-                            else -> throw Exception("No supported playback method")
-                        }
-                    Timber.i("Playback decision for $itemId: $transcodeType")
+                        else -> throw Exception("No supported playback method")
+                    }
+                Timber.i("Playback decision for $itemId: $transcodeType")
 
-                    val externalSubtitleCount = source.externalSubtitlesCount
+                val externalSubtitleCount = source.externalSubtitlesCount
 
-                    // Glassfin: ExoPlayer gets every sidecar subtitle up front (as the official
-                    // Jellyfin app does), so turning subtitles on, off or to another file is a track
-                    // switch, not a reload. MPV still gets only the chosen one.
-                    val allSidecars = currentPlayer.value!!.backend == PlayerBackend.EXO_PLAYER
-                    val externalSubtitles =
-                        source.mediaStreams
-                            .orEmpty()
-                            .filter {
-                                it.type == MediaStreamType.SUBTITLE &&
-                                    (it.deliveryMethod == SubtitleDeliveryMethod.EXTERNAL || it.isExternal) &&
-                                    (allSidecars || it.index == subtitleIndex)
-                            }.mapNotNull {
-                                it.deliveryUrl?.let { deliveryUrl ->
-                                    // Only the chosen one carries its flags; the app selects tracks itself
-                                    var flags = 0
-                                    if (it.index == subtitleIndex) {
-                                        if (it.isForced) flags = flags.or(C.SELECTION_FLAG_FORCED)
-                                        if (it.isDefault) flags = flags.or(C.SELECTION_FLAG_DEFAULT)
-                                    }
-                                    it.index to
-                                        MediaItem.SubtitleConfiguration
-                                            .Builder(
-                                                api.createUrl(deliveryUrl).toUri(),
-                                            ).setId("e:${it.index}")
-                                            .setMimeType(subtitleMimeTypes[it.codec])
-                                            .setLanguage(it.language)
-                                            .setLabel(it.title)
-                                            .setSelectionFlags(flags)
-                                            .build()
+                // Glassfin: ExoPlayer gets every sidecar subtitle up front (as the official
+                // Jellyfin app does), so turning subtitles on, off or to another file is a track
+                // switch, not a reload. MPV still gets only the chosen one.
+                val allSidecars = currentPlayer.value!!.backend == PlayerBackend.EXO_PLAYER
+                val externalSubtitles =
+                    source.mediaStreams
+                        .orEmpty()
+                        .filter {
+                            it.type == MediaStreamType.SUBTITLE &&
+                                (it.deliveryMethod == SubtitleDeliveryMethod.EXTERNAL || it.isExternal) &&
+                                (allSidecars || it.index == subtitleIndex)
+                        }.mapNotNull {
+                            it.deliveryUrl?.let { deliveryUrl ->
+                                // Only the chosen one carries its flags; the app selects tracks itself
+                                var flags = 0
+                                if (it.index == subtitleIndex) {
+                                    if (it.isForced) flags = flags.or(C.SELECTION_FLAG_FORCED)
+                                    if (it.isDefault) flags = flags.or(C.SELECTION_FLAG_DEFAULT)
                                 }
+                                it.index to
+                                    MediaItem.SubtitleConfiguration
+                                        .Builder(
+                                            api.createUrl(deliveryUrl).toUri(),
+                                        ).setId("e:${it.index}")
+                                        .setMimeType(subtitleMimeTypes[it.codec])
+                                        .setLanguage(it.language)
+                                        .setLabel(it.title)
+                                        .setSelectionFlags(flags)
+                                        .build()
                             }
-                    val externalSubtitle = externalSubtitles.firstOrNull { it.first == subtitleIndex }?.second
+                        }
+                val externalSubtitle = externalSubtitles.firstOrNull { it.first == subtitleIndex }?.second
 
-                    Timber.v(
-                        "subtitleIndex=$subtitleIndex, externalSubtitleCount=$externalSubtitleCount, externalSubtitle=$externalSubtitle, sidecars=${externalSubtitles.size}",
+                Timber.v(
+                    "subtitleIndex=$subtitleIndex, externalSubtitleCount=$externalSubtitleCount, externalSubtitle=$externalSubtitle, sidecars=${externalSubtitles.size}",
+                )
+
+                val mediaItem =
+                    MediaItem
+                        .Builder()
+                        .setMediaId(itemId.toString())
+                        .setMediaMetadata(
+                            item.toMediaMetadata(
+                                imageUrlService.getItemImageUrl(
+                                    item,
+                                    ImageType.PRIMARY,
+                                    useSeriesForPrimary = true,
+                                ),
+                            ),
+                        ).setUri(mediaUrl.toUri())
+                        .setSubtitleConfigurations(externalSubtitles.map { it.second })
+                        // Glassfin: lets the video renderer pick the Dolby Vision decoder for a streamed copy
+                        .setTag(DolbyVisionHint.forSource(source, mediaUrl))
+                        .apply {
+                            when (source.container) {
+                                Codec.Container.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                                Codec.Container.DASH -> setMimeType(MimeTypes.APPLICATION_MPD)
+                            }
+                        }.build()
+
+                val playback =
+                    CurrentPlayback(
+                        item = item,
+                        tracks = listOf(),
+                        backend = currentPlayer.value!!.backend,
+                        playMethod = transcodeType,
+                        playSessionId = response.playSessionId,
+                        liveStreamId = source.liveStreamId,
+                        mediaSourceInfo = source,
+                        audioIndex = audioIndex ?: TrackIndex.DISABLED,
+                        subtitleIndex = subtitleIndex ?: TrackIndex.DISABLED,
                     )
 
-                    val mediaItem =
-                        MediaItem
-                            .Builder()
-                            .setMediaId(itemId.toString())
-                            .setMediaMetadata(
-                                item.toMediaMetadata(
-                                    imageUrlService.getItemImageUrl(
-                                        item,
-                                        ImageType.PRIMARY,
-                                        useSeriesForPrimary = true,
-                                    ),
-                                ),
-                            ).setUri(mediaUrl.toUri())
-                            .setSubtitleConfigurations(externalSubtitles.map { it.second })
-                            // Glassfin: lets the video renderer pick the Dolby Vision decoder for a streamed copy
-                            .setTag(DolbyVisionHint.forSource(source, mediaUrl))
-                            .apply {
-                                when (source.container) {
-                                    Codec.Container.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)
-                                    Codec.Container.DASH -> setMimeType(MimeTypes.APPLICATION_MPD)
-                                }
-                            }.build()
-
-                    val playback =
-                        CurrentPlayback(
-                            item = item,
-                            tracks = listOf(),
-                            backend = currentPlayer.value!!.backend,
-                            playMethod = transcodeType,
-                            playSessionId = response.playSessionId,
-                            liveStreamId = source.liveStreamId,
-                            mediaSourceInfo = source,
-                            audioIndex = audioIndex ?: TrackIndex.DISABLED,
-                            subtitleIndex = subtitleIndex ?: TrackIndex.DISABLED,
-                        )
-
-                    preferences.appPreferences.playbackPreferences.let { prefs ->
-                        source.mediaStreams
-                            ?.firstOrNull { it.type == MediaStreamType.VIDEO }
-                            ?.let { stream ->
-                                refreshRateService.changeRefreshRate(
-                                    stream = stream,
-                                    switchRefreshRate = prefs.refreshRateSwitching,
-                                    switchResolution = prefs.resolutionSwitching,
-                                )
-                            }
+                preferences.appPreferences.playbackPreferences.let { prefs ->
+                    source.mediaStreams
+                        ?.firstOrNull { it.type == MediaStreamType.VIDEO }
+                        ?.let { stream ->
+                            refreshRateService.changeRefreshRate(
+                                stream = stream,
+                                switchRefreshRate = prefs.refreshRateSwitching,
+                                switchResolution = prefs.resolutionSwitching,
+                            )
+                        }
+                }
+                withContext(WholphinDispatchers.Main) {
+                    // TODO, don't need to release & recreate when switching streams
+                    this@PlaybackViewModel.activityListener?.let {
+                        it.release()
+                        player.removeListener(it)
                     }
-                    withContext(WholphinDispatchers.Main) {
-                        // TODO, don't need to release & recreate when switching streams
-                        this@PlaybackViewModel.activityListener?.let {
-                            it.release()
-                            player.removeListener(it)
-                        }
 
-                        val playbackItemState = PlaybackItemState(playback)
-                        val activityListener =
-                            TrackActivityPlaybackListener(
-                                api = api,
-                                player = player,
-                                getState = { playbackItemState },
-                            )
-                        player.addListener(activityListener)
-                        this@PlaybackViewModel.activityListener = activityListener
-
-                        _state.update {
-                            it.copy(
-                                loading = LoadingState.Success,
-                                currentPlayback = playback,
-                            )
-                        }
-                        player.setMediaItem(
-                            mediaItem,
-                            positionMs,
+                    val playbackItemState = PlaybackItemState(playback)
+                    val activityListener =
+                        TrackActivityPlaybackListener(
+                            api = api,
+                            player = player,
+                            getState = { playbackItemState },
                         )
-                        val onFailure: () -> Unit = {
-                            if (player is MpvPlayer && externalSubtitle != null) {
-                                // MpvPlayer may change tracks more than once to add external subtitles
-                                trackChangeListener?.let { player.addListener(it) }
-                            } else {
-                                viewModelScope.launchIO {
-                                    changeStreams(
-                                        item = item,
-                                        sourceId = sourceId,
-                                        audioIndex = audioIndex,
-                                        subtitleIndex = subtitleIndex,
-                                        positionMs = positionMs,
-                                        enableDirectPlay = false,
-                                        enableDirectStream = true,
-                                    )
-                                }
-                            }
-                        }
-                        val onTracksChangedListener =
-                            if (transcodeType == PlayMethod.DIRECT_PLAY && (audioIndex != null || subtitleIndex != null)) {
-                                TracksChangedListener(
-                                    player = player,
+                    player.addListener(activityListener)
+                    this@PlaybackViewModel.activityListener = activityListener
+
+                    _state.update {
+                        it.copy(
+                            loading = LoadingState.Success,
+                            currentPlayback = playback,
+                        )
+                    }
+                    player.setMediaItem(
+                        mediaItem,
+                        positionMs,
+                    )
+                    val onFailure: () -> Unit = {
+                        if (player is MpvPlayer && externalSubtitle != null) {
+                            // MpvPlayer may change tracks more than once to add external subtitles
+                            trackChangeListener?.let { player.addListener(it) }
+                        } else {
+                            viewModelScope.launchIO {
+                                changeStreams(
+                                    item = item,
+                                    sourceId = sourceId,
                                     audioIndex = audioIndex,
                                     subtitleIndex = subtitleIndex,
-                                    source = source,
-                                    onFailure = onFailure,
+                                    positionMs = positionMs,
+                                    enableDirectPlay = false,
+                                    enableDirectStream = true,
                                 )
-                            } else if (externalSubtitles.isNotEmpty()) {
-                                // Sidecars are loaded: make sure only the chosen one (or none) shows
-                                TracksChangedListener(
-                                    player = player,
-                                    audioIndex = null, // Do not manually activate audio
-                                    subtitleIndex = subtitleIndex,
-                                    source = source,
-                                    onFailure = onFailure,
-                                )
-                            } else {
-                                null
                             }
-                        onTracksChangedListener?.let {
-                            player.addListener(it)
-                            this@PlaybackViewModel.trackChangeListener = it
-                        }
-
-                        if (subtitleIndex != null) {
-                            viewModelScope.launchIO { loadSubtitleDelay() }
                         }
                     }
+                    val onTracksChangedListener =
+                        if (transcodeType == PlayMethod.DIRECT_PLAY && (audioIndex != null || subtitleIndex != null)) {
+                            TracksChangedListener(
+                                player = player,
+                                audioIndex = audioIndex,
+                                subtitleIndex = subtitleIndex,
+                                source = source,
+                                onFailure = onFailure,
+                            )
+                        } else if (externalSubtitles.isNotEmpty()) {
+                            // Sidecars are loaded: make sure only the chosen one (or none) shows
+                            TracksChangedListener(
+                                player = player,
+                                audioIndex = null, // Do not manually activate audio
+                                subtitleIndex = subtitleIndex,
+                                source = source,
+                                onFailure = onFailure,
+                            )
+                        } else {
+                            null
+                        }
+                    onTracksChangedListener?.let {
+                        player.addListener(it)
+                        this@PlaybackViewModel.trackChangeListener = it
+                    }
+
+                    if (subtitleIndex != null) {
+                        viewModelScope.launchIO { loadSubtitleDelay() }
+                    }
                 }
+                true
             }
 
         /**
@@ -1206,26 +1598,6 @@ class PlaybackViewModel
             }
         }
 
-        private suspend fun prefetchTrickplay(
-            duration: Duration,
-            trickplayInfo: TrickplayInfo,
-            mediaSourceId: UUID?,
-        ) {
-            val tilesPerImage = trickplayInfo.tileWidth * trickplayInfo.tileHeight
-            val totalCount =
-                (duration.inWholeMilliseconds / trickplayInfo.interval).toInt() / tilesPerImage + 1
-            (0..<totalCount).forEach {
-                val url = getTrickplayUrl(it, trickplayInfo, mediaSourceId)
-                context.imageLoader.enqueue(
-                    ImageRequest
-                        .Builder(context)
-                        .data(url)
-                        .size(Size.ORIGINAL)
-                        .build(),
-                )
-            }
-        }
-
         fun getTrickplayUrl(
             index: Int,
             trickPlayInfo: TrickplayInfo? = state.value.currentMediaInfo.trickPlayInfo,
@@ -1247,8 +1619,14 @@ class PlaybackViewModel
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
+                // Glassfin: an item that never loaded hasn't ended: its error stays on screen
+                if (state.value.loading !is LoadingState.Success || player.mediaItemCount == 0) {
+                    Timber.w("Playback state is STATE_ENDED with nothing loaded, ignoring")
+                    return
+                }
                 Timber.v("Playback state is STATE_ENDED")
                 viewModelScope.launchDefault {
+                    awaitUpNext()
                     when (val nextItem = state.value.nextItem()) {
                         is PlaylistItem.Intro -> {
                             Timber.v("Next item is intro, so playing immediately")
@@ -1293,6 +1671,7 @@ class PlaybackViewModel
         internal var segmentJob: Job? = null
         private val autoSkippedSegments = mutableSetOf<UUID>()
         private val outroShownSegments = mutableSetOf<UUID>()
+        private val outroPrefetched = mutableSetOf<UUID>()
 
         /**
          * Cancels listening for segments and clears current segment state
@@ -1301,6 +1680,7 @@ class PlaybackViewModel
             segmentJob?.cancel()
             autoSkippedSegments.clear()
             outroShownSegments.clear()
+            outroPrefetched.clear()
             _state.update { it.copy(currentSegment = null) }
         }
 
@@ -1339,6 +1719,11 @@ class PlaybackViewModel
                                     )
                                 }
                                 val state = state.value
+
+                                // Glassfin: the end credits have started, so the next item is got ready
+                                if (currentSegment.type == MediaSegmentType.OUTRO && outroPrefetched.add(currentSegment.id)) {
+                                    (state.nextItem() as? PlaylistItem.Media)?.let { prefetchNext(it.item) }
+                                }
 
                                 if (currentSegment.type == MediaSegmentType.OUTRO &&
                                     prefs.showNextUpWhen == ShowNextUpWhen.DURING_CREDITS &&
@@ -1464,6 +1849,7 @@ class PlaybackViewModel
 
         fun playNextUp() {
             viewModelScope.launchDefault {
+                awaitUpNext()
                 playlistMutex.withLock {
                     val state = state.value
                     if (state.hasNext) {
@@ -1589,6 +1975,8 @@ class PlaybackViewModel
                     Timber.w("Playback error %s: retrying the same stream (%s of 3)", error.errorCodeName, sameStreamRetries)
                     if (error.errorCode in 2000..2999) awaitNetwork()
                     delay(1_000L shl (sameStreamRetries - 1))
+                    // Glassfin: left during the wait, so the stopped player isn't started again
+                    if (releasedPlayer === player) return@launch
                     player.prepare()
                     player.play()
                     return@launch
@@ -1605,18 +1993,17 @@ class PlaybackViewModel
                             // too: a stream every TV decoder takes. If that fails as well, the
                             // URL then says the picture is re-encoded and the error shows.
                             Timber.w("Playback error with the picture copied, falling back to a re-encoded picture")
-                            changeStreams(
-                                item = currentItem.item,
-                                sourceId = it.mediaSourceInfo.id,
-                                audioIndex = it.audioIndex,
-                                subtitleIndex = it.subtitleIndex,
-                                positionMs = player.currentPosition,
-                                enableDirectPlay = false,
-                                enableDirectStream = false,
-                            )
-                            withContext(WholphinDispatchers.Main) {
-                                player.prepare()
-                                player.play()
+                            val positionMs = player.currentPosition
+                            playLoaded {
+                                changeStreams(
+                                    item = currentItem.item,
+                                    sourceId = it.mediaSourceInfo.id,
+                                    audioIndex = it.audioIndex,
+                                    subtitleIndex = it.subtitleIndex,
+                                    positionMs = positionMs,
+                                    enableDirectPlay = false,
+                                    enableDirectStream = false,
+                                )
                             }
                         }
 
@@ -1653,18 +2040,17 @@ class PlaybackViewModel
                             if (currentPlayback == null) {
                                 Timber.w("Playback error, currentPlayback is null")
                             }
-                            changeStreams(
-                                item = currentItem.item,
-                                sourceId = currentPlayback?.mediaSourceInfo?.id,
-                                audioIndex = currentPlayback?.audioIndex,
-                                subtitleIndex = currentPlayback?.subtitleIndex,
-                                positionMs = player.currentPosition,
-                                enableDirectPlay = false,
-                                enableDirectStream = remux,
-                            )
-                            withContext(WholphinDispatchers.Main) {
-                                player.prepare()
-                                player.play()
+                            val positionMs = player.currentPosition
+                            playLoaded {
+                                changeStreams(
+                                    item = currentItem.item,
+                                    sourceId = currentPlayback?.mediaSourceInfo?.id,
+                                    audioIndex = currentPlayback?.audioIndex,
+                                    subtitleIndex = currentPlayback?.subtitleIndex,
+                                    positionMs = positionMs,
+                                    enableDirectPlay = false,
+                                    enableDirectStream = remux,
+                                )
                             }
                         }
                     }
@@ -1902,6 +2288,12 @@ class PlaybackViewModel
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             screensaverService.keepScreenOn(isPlaying)
+            playingNow.value = isPlaying
+        }
+
+        override fun onRenderedFirstFrame() {
+            logStart("first frame")
+            startedAtMs = 0L
         }
 
         override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
@@ -1965,6 +2357,9 @@ class PlaybackViewModel
             droppedFrames: Int,
             elapsedMs: Long,
         ) {
+            // Glassfin: reported in batches (and when playback stops), so this is a cheap way to
+            // check smoothness from logcat without turning on the debug overlay
+            Timber.i("Dropped %d video frames in %d ms", droppedFrames, elapsedMs)
             _state.update {
                 it.copy(
                     analyticsState =
@@ -1975,3 +2370,15 @@ class PlaybackViewModel
             }
         }
     }
+
+/** Glassfin: how long playback has to be under way before the queue of what comes next is fetched. */
+private const val UP_NEXT_DELAY_MS = 3_000L
+
+/** Glassfin: how long an item has to play before its trickplay sheets are fetched into the disk cache. */
+private const val TRICKPLAY_WARM_AFTER_MS = 10_000L
+
+/** Glassfin: how often a wait for playing time checks that the player is still playing. */
+private const val PLAY_CHECK_MS = 1_000L
+
+/** Glassfin: the next item is got ready again at most this often (an answer for it lasts two minutes). */
+private const val NEXT_PREFETCH_REPEAT_MS = 90_000L

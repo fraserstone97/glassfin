@@ -40,6 +40,7 @@ import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.GetItemsRequestHandler
 import com.github.damontecres.wholphin.util.HomeRowLoadingState
 import com.github.damontecres.wholphin.util.LoadingState
+import com.github.damontecres.wholphin.util.RequestPager
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
@@ -257,7 +258,8 @@ class CollectionViewModel
                     }
                 }
             }
-            _state.update { it.copy(loadingState = LoadingState.Success) }
+            val summary = summaryOf(_state.value, separateTypes)
+            _state.update { it.copy(loadingState = LoadingState.Success, summary = summary) }
             Timber.d("End updateData for %s", itemId)
         }
 
@@ -469,10 +471,28 @@ class CollectionViewModel
                     }
                 if (isDelete) {
                     items?.refreshPagesAfter(position.column)
+                    // The count under the title goes down by the one deleted.
+                    val summary = summaryOf(_state.value, state.viewOptions.separateTypes)
+                    _state.update { it.copy(summary = summary) }
                 } else {
                     items?.refreshItem(position.column, itemId)
                 }
             }
+        }
+
+        /** The years and count under the title, from the lists the shelves show. */
+        private fun summaryOf(
+            state: CollectionState,
+            separateTypes: Boolean,
+        ): CollectionSummary {
+            val lists =
+                if (separateTypes) {
+                    state.separateItems.values.mapNotNull { (it as? HomeRowLoadingState.Success)?.items }
+                } else {
+                    listOf(state.items)
+                }
+            val dto = state.collection?.data
+            return collectionSummary(dto?.productionYear, dto?.endDate?.year, lists)
         }
 
         fun updateBackdrop(item: BaseItem) {
@@ -525,4 +545,47 @@ data class CollectionState(
     val items: List<BaseItem?> = emptyList(),
     val separateItems: Map<BaseItemKind, HomeRowLoadingState> = emptyMap(),
     val logoImageUrl: String? = null,
+    val summary: CollectionSummary = CollectionSummary(),
 )
+
+/** The line under a collection's title: the years it covers and how many things are in it. */
+data class CollectionSummary(
+    val yearSpan: String? = null,
+    val itemCount: Int = 0,
+)
+
+/**
+ * Works out the [CollectionSummary] for a collection whose items are in [lists] (one per shelf).
+ * The box set's own [productionYear] to [endYear] wins when it has both. Otherwise the span covers
+ * the items on each list's first page, which arrived with the list, and falls back to the box
+ * set's year alone. The count is each list's total. Nothing here reads past a first page, so it
+ * never makes a paged list fetch more.
+ */
+internal fun collectionSummary(
+    productionYear: Int?,
+    endYear: Int?,
+    lists: List<List<BaseItem?>>,
+): CollectionSummary {
+    val span =
+        if (productionYear != null && endYear != null) {
+            yearSpan(minOf(productionYear, endYear), maxOf(productionYear, endYear))
+        } else {
+            var first = Int.MAX_VALUE
+            var last = Int.MIN_VALUE
+            lists.forEach { list ->
+                val firstPage = (list as? RequestPager<*>)?.pageSize ?: list.size
+                for (i in 0 until minOf(list.size, firstPage)) {
+                    val year = list[i]?.data?.productionYear ?: continue
+                    first = minOf(first, year)
+                    last = maxOf(last, year)
+                }
+            }
+            if (first <= last) yearSpan(first, last) else productionYear?.toString()
+        }
+    return CollectionSummary(span, lists.sumOf { it.size.coerceAtLeast(0) })
+}
+
+private fun yearSpan(
+    first: Int,
+    last: Int,
+): String = if (first == last) "$first" else "$first–$last"

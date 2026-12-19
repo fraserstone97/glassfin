@@ -23,7 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,34 +103,46 @@ fun GlassPersonContent(
 ) {
     val bioFocus = remember { FocusRequester() }
     val firstShelfFocus = remember { FocusRequester() }
-    val shelves =
-        listOf(
-            Triple("films", "Films", movies),
-            Triple("shows", "TV Shows", series),
-            Triple("episodes", "Episodes", episodes),
-        ).filter { (_, _, st) -> st !is RowLoadingState.Success || st.items.isNotEmpty() }
-            .filter { (_, _, st) -> st !is RowLoadingState.Error }
+    val currentOnClickItem by rememberUpdatedState(onClickItem)
+    // Each section keeps its focus requesters for as long as the page is open, so focus can go
+    // back to the shelf and tile it was on after the shelves are rebuilt.
+    val sectionFocus = remember { HashMap<String, FocusRequester>() }
+    val tileFocus = remember { HashMap<String, FocusRequester>() }
+    // Rebuilt only when a shelf's data changes, not when the person does (a favourite, say).
     val sections =
-        shelves.mapIndexed { i, (key, title, st) ->
-            val shape = if (key == "episodes") LockupShape.Landscape else LockupShape.Poster
-            val items: List<BaseItem?> = (st as? RowLoadingState.Success)?.items ?: List(6) { null }
-            ProductSection(key, focusCentrePx = shelfCentre(shape)) { mod ->
-                GlassShelf(
-                    title = title,
-                    items = items,
-                    shape = shape,
-                    modifier = mod,
-                    focusRequester = if (i == 0) firstShelfFocus else null,
-                ) { _, item, onFocus ->
-                    if (key == "episodes" && item != null) {
-                        GuestEpisodeTile(item = item, onClick = { onClickItem(item) }, onFocus = onFocus)
-                    } else if (item == null) {
-                        PlaceholderTile(shape, Modifier.width(shape.w.ap))
-                    } else {
-                        ItemTile(item = item, shape = shape, onClick = onClickItem, onLongClick = null, onFocus = onFocus)
+        remember(movies, series, episodes) {
+            listOf(
+                Triple("films", "Films", movies),
+                Triple("shows", "TV Shows", series),
+                Triple("episodes", "Episodes", episodes),
+            ).filter { (_, _, st) -> st !is RowLoadingState.Success || st.items.isNotEmpty() }
+                .filter { (_, _, st) -> st !is RowLoadingState.Error }
+                .mapIndexed { i, (key, title, st) ->
+                    val shape = if (key == "episodes") LockupShape.Landscape else LockupShape.Poster
+                    val items: List<BaseItem?> = (st as? RowLoadingState.Success)?.items ?: List(6) { null }
+                    ProductSection(
+                        key,
+                        focusRequester = sectionFocus.getOrPut(key) { FocusRequester() },
+                        focusCentrePx = shelfCentre(shape),
+                        tileFocus = tileFocus.getOrPut(key) { FocusRequester() },
+                    ) { mod ->
+                        GlassShelf(
+                            title = title,
+                            items = items,
+                            shape = shape,
+                            modifier = mod,
+                            focusRequester = if (i == 0) firstShelfFocus else null,
+                        ) { _, item, onFocus ->
+                            if (key == "episodes" && item != null) {
+                                GuestEpisodeTile(item = item, onClick = { currentOnClickItem(item) }, onFocus = onFocus)
+                            } else if (item == null) {
+                                PlaceholderTile(shape, Modifier.width(shape.w.ap))
+                            } else {
+                                ItemTile(item = item, shape = shape, onClick = { currentOnClickItem(it) }, onLongClick = null, onFocus = onFocus)
+                            }
+                        }
                     }
                 }
-            }
         }
 
     GlassProductPage(
@@ -302,7 +316,7 @@ private fun BioBlock(
     }
 }
 
-/** "Born 15 September 1977 (age 49) · Hammersmith, London" or the span of a life. */
+/** "Born 3 March 1970 (age 56) · Leeds, England" or the span of a life. */
 private fun lifeLine(
     birth: LocalDate?,
     death: LocalDate?,

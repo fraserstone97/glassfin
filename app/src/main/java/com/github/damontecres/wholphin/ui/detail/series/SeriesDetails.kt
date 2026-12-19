@@ -101,7 +101,8 @@ fun SeriesDetails(
         }
 
     LifecycleResumeEffect(destination.itemId) {
-        viewModel.refresh()
+        // Refreshes the seasons on later resumes only: on the first they have just loaded.
+        viewModel.onResume()
 
         onPauseOrDispose {
             viewModel.release()
@@ -135,14 +136,20 @@ fun SeriesDetails(
                 series = series,
                 nextUp = nextUp,
                 seasons = state.seasons,
+                initialSeasonIndex = state.initialSeasonIndex,
                 episodes = state.episodes,
                 trailers = state.trailers,
+                trailersPending = state.trailersPending,
+                awaitTrailers = viewModel::awaitTrailers,
                 extras = state.extras,
                 similar = state.similar,
                 people = state.people,
                 initialEpisode = initialSeasonEpisode,
                 onSelectSeason = { season, episodeId, episodeNumber ->
                     viewModel.loadEpisodesAt(season.id, season.indexNumber, episodeId, episodeNumber)
+                },
+                onPrefetchSeason = { season, episodeId, episodeNumber ->
+                    viewModel.prefetchEpisodes(season.id, season.indexNumber, episodeId, episodeNumber)
                 },
                 onPlay = {
                     nextUp?.let { viewModel.navigateTo(Destination.Playback(it)) } ?: viewModel.playNextUp()

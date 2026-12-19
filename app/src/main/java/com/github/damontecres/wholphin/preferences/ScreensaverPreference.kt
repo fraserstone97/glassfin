@@ -2,8 +2,8 @@ package com.github.damontecres.wholphin.preferences
 
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.WholphinApplication
+import com.github.damontecres.wholphin.ui.formatWholeDuration
 import org.jellyfin.sdk.model.api.BaseItemKind
-import kotlin.time.Duration.Companion.milliseconds
 
 object ScreensaverPreference {
     val Enabled =
@@ -14,8 +14,8 @@ object ScreensaverPreference {
             setter = { prefs, value ->
                 prefs.updateScreensaverPreferences { enabled = value }
             },
-            summaryOn = R.string.yes,
-            summaryOff = R.string.no,
+            summaryOn = R.string.enabled,
+            summaryOff = R.string.disabled,
         )
 
     const val DEFAULT_START_DELAY = 15 * 60_000L
@@ -48,7 +48,7 @@ object ScreensaverPreference {
             summarizer = { value ->
                 if (value != null) {
                     val v = startDelayValues.getOrNull(value.toInt()) ?: DEFAULT_START_DELAY
-                    v.milliseconds.toString()
+                    formatWholeDuration(WholphinApplication.instance.resources, v)
                 } else {
                     null
                 }
@@ -81,7 +81,7 @@ object ScreensaverPreference {
             summarizer = { value ->
                 if (value != null) {
                     val v = durationValues.getOrNull(value.toInt()) ?: DEFAULT_DURATION
-                    v.milliseconds.toString()
+                    formatWholeDuration(WholphinApplication.instance.resources, v)
                 } else {
                     null
                 }
@@ -96,8 +96,8 @@ object ScreensaverPreference {
             setter = { prefs, value ->
                 prefs.updateScreensaverPreferences { showClock = value }
             },
-            summaryOn = R.string.yes,
-            summaryOff = R.string.no,
+            summaryOn = R.string.enabled,
+            summaryOff = R.string.disabled,
         )
 
     val Animate =
@@ -184,8 +184,8 @@ object ScreensaverPreference {
             setter = { prefs, value ->
                 prefs.updateScreensaverPreferences { dimEnabled = value }
             },
-            summaryOn = R.string.yes,
-            summaryOff = R.string.no,
+            summaryOn = R.string.enabled,
+            summaryOff = R.string.disabled,
         )
 
     val DimPercentage =

@@ -10,10 +10,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.unit.IntSize
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.request.transformations
+import coil3.size.Precision
+import coil3.size.Scale
 import coil3.transform.Transformation
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.services.ImageUrlService
@@ -40,17 +43,31 @@ fun GlassImage(
     colorFilter: ColorFilter? = null,
     /** Shown until the picture arrives (and if it can't), so the tile needs no fill under it. */
     placeholder: Color? = null,
+    /**
+     * The size in real px to decode the picture at: the size its URL asks the server for, so the
+     * download is used as it comes instead of being scaled down to the layout size. Null decodes
+     * at the layout size.
+     */
+    decodeSize: IntSize? = null,
+    /** Called if the picture can't be loaded. */
+    onError: (() -> Unit)? = null,
 ) {
     if (url == null) return
     val context = LocalContext.current
     val request =
-        remember(url, fadeMs, transformations) {
+        remember(url, fadeMs, transformations, decodeSize, contentScale) {
             ImageRequest
                 .Builder(context)
                 .data(url)
                 .crossfade(fadeMs)
                 .apply { if (transformations.isNotEmpty()) transformations(transformations) }
-                .build()
+                .apply {
+                    if (decodeSize != null && decodeSize.width > 0 && decodeSize.height > 0) {
+                        size(decodeSize.width, decodeSize.height)
+                        precision(Precision.EXACT)
+                        scale(if (contentScale == ContentScale.Fit || contentScale == ContentScale.Inside) Scale.FIT else Scale.FILL)
+                    }
+                }.build()
         }
     val fill = remember(placeholder) { placeholder?.let { ColorPainter(it) } }
     AsyncImage(
@@ -61,6 +78,7 @@ fun GlassImage(
         modifier = modifier,
         placeholder = fill,
         error = fill,
+        onError = if (onError != null) { _ -> onError() } else null,
         colorFilter = colorFilter,
     )
 }
@@ -70,7 +88,7 @@ enum class TileArt {
     /** 2:3 poster (Primary; series poster for episodes). */
     Poster,
 
-    /** 16:9 landscape: Thumb, else backdrop; episodes their own still. */
+    /** 16:9 landscape: Thumb, else backdrop; episodes and extras their own still. */
     Landscape,
 
     /** 16:9 for Continue Watching: episode still, else series thumb/backdrop. */
@@ -132,8 +150,11 @@ fun ImageUrlService.glassUrl(
         }
 
         TileArt.Landscape -> {
+            // Episodes and extras (featurettes, interviews, plain videos) have a frame of their
+            // own as Primary: that, not the show's art, which every one of them would share.
+            val ownFrame = item.type == BaseItemKind.EPISODE || item.type == BaseItemKind.VIDEO || dto.extraType != null
             when {
-                item.type == BaseItemKind.EPISODE && dto.imageTags?.get(ImageType.PRIMARY) != null -> {
+                ownFrame && dto.imageTags?.get(ImageType.PRIMARY) != null -> {
                     url(dto.id, ImageType.PRIMARY, dto.imageTags?.get(ImageType.PRIMARY))
                 }
 

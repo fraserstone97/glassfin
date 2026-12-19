@@ -5,6 +5,7 @@ import com.github.damontecres.wholphin.data.ChosenStreams
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.ui.glass.DOT
 import com.github.damontecres.wholphin.ui.glass.formatRuntime
+import com.github.damontecres.wholphin.ui.glass.home.ratingLabel
 import com.github.damontecres.wholphin.ui.util.StreamFormatting
 import com.github.damontecres.wholphin.util.languageName
 import org.jellyfin.sdk.model.api.MediaSourceInfo
@@ -87,10 +88,14 @@ fun BaseItem.credits(): List<Pair<String, String>> {
     }
 }
 
-/** Apple's Information rows, filled from Jellyfin. */
+/**
+ * Apple's Information rows, filled from Jellyfin. [officialRating] is false when the age rating
+ * is unticked in Settings (Advanced > Ratings), which leaves out the "Rated" row.
+ */
 fun BaseItem.informationRows(
     resources: Resources,
     chosen: ChosenStreams?,
+    officialRating: Boolean = true,
 ): List<Pair<String, String>> {
     val dto = data
     val source = source(chosen)
@@ -102,7 +107,7 @@ fun BaseItem.informationRows(
             ?.let { add((if (it.size > 1) "Studios" else "Studio") to it.joinToString(", ")) }
         dto.premiereDate?.let { add("Released" to it.appleDate()) }
         formatRuntime(dto.runTimeTicks?.ticks)?.let { add("Run Time" to it) }
-        dto.officialRating?.takeIf { it.isNotBlank() }?.let { add("Rated" to it.appleRating()) }
+        if (officialRating) dto.officialRating?.takeIf { it.isNotBlank() }?.let { add("Rated" to it.appleRating()) }
         dto.productionLocations
             ?.takeIf { it.isNotEmpty() }
             ?.let { add("Region of Origin" to it.take(3).joinToString(", ")) }
@@ -144,5 +149,8 @@ fun BaseItem.informationRows(
 /** "2016 · 1 hr 57 min" for films; series and episodes use their own. */
 fun joinDots(vararg parts: String?): String = parts.filterNotNull().filter { it.isNotBlank() }.joinToString(DOT)
 
-/** "GB-12A" → "12A": Jellyfin keeps the country prefix, Apple shows the rating alone. */
-fun String.appleRating(): String = replace(Regex("^[A-Z]{2}-"), "")
+/**
+ * "GB-12A" → "12A": Jellyfin keeps the country prefix, Apple shows the rating alone. US ratings
+ * such as "PG-13", "TV-14" and "NC-17" stay whole (the same rule as the hero's rating box).
+ */
+fun String.appleRating(): String = ratingLabel(this)

@@ -70,6 +70,7 @@ fun HomePage(
     val loading = state.loadingState
     val refreshing = state.refreshState
     val homeRows = state.homeRows
+    val rowSettings = state.settings.rows
     // Glassfin: the hero loads alongside the rows, and Home shows once both are in, so the hero
     // never drops in above rows already on screen and pushes them down.
     val heroViewModel: com.github.damontecres.wholphin.ui.glass.home.GlassHeroViewModel = hiltViewModel()
@@ -100,7 +101,18 @@ fun HomePage(
             val playlistState by playlistViewModel.playlistState.collectAsState()
             var position by rememberPosition()
 
+            // Read only when focus is put back, so moving focus doesn't recompose the page.
+            val currentPosition = remember { { position } }
             val onFocusPosition = remember { { it: RowColumn -> position = it } }
+            // Rows still loading draw the shape their tiles will have.
+            val loadingShapes =
+                remember(rowSettings) {
+                    rowSettings.map { com.github.damontecres.wholphin.ui.glass.home.homeLoadingShape(it.config) }
+                }
+            val loadingShape =
+                remember(loadingShapes) {
+                    { i: Int -> loadingShapes.getOrElse(i) { com.github.damontecres.wholphin.ui.glass.home.HomeLoadingShape.Poster } }
+                }
             val currentHomePrefs by rememberUpdatedState(preferences.appPreferences.homePagePreferences)
             val onClickItem =
                 remember {
@@ -187,7 +199,7 @@ fun HomePage(
             com.github.damontecres.wholphin.ui.glass.home.GlassHomeContent(
                 homeRows = homeRows,
                 slides = slides,
-                position = position,
+                position = currentPosition,
                 onFocusPosition = onFocusPosition,
                 onClickItem = onClickItem,
                 onLongClickItem = onLongClickItem,
@@ -196,6 +208,10 @@ fun HomePage(
                 onHeroFavorite = heroViewModel::toggleFavorite,
                 onScrolledChange = { chrome.scrolled = it },
                 modifier = modifier,
+                // Home sits straight on the window's black.
+                background = false,
+                loadingShape = loadingShape,
+                onRetryRows = viewModel::init,
             )
             overviewDialog?.let { info ->
                 ItemDetailsDialog(

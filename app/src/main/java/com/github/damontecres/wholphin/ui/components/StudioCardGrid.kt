@@ -26,10 +26,9 @@ import com.github.damontecres.wholphin.services.ImageUrlService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.ui.OneTimeLaunchedEffect
 import com.github.damontecres.wholphin.ui.SlimItemFields
-import com.github.damontecres.wholphin.ui.cards.StudioCard
-import com.github.damontecres.wholphin.ui.detail.CardGrid
 import com.github.damontecres.wholphin.ui.detail.CardGridItem
 import com.github.damontecres.wholphin.ui.launchIO
+import com.github.damontecres.wholphin.ui.setup.rememberIdColor
 import com.github.damontecres.wholphin.ui.tryRequestFocus
 import com.github.damontecres.wholphin.util.DataLoadingState
 import com.github.damontecres.wholphin.util.GetStudiosRequestHandler
@@ -197,41 +196,44 @@ fun StudioCardGrid(
 
         is DataLoadingState.Success<BaseItem> -> {
             Box(modifier = modifier) {
-                LaunchedEffect(Unit) { gridFocusRequester.tryRequestFocus() }
-                CardGrid(
-                    pager = state.studios,
-                    onClickItem = { _, studio ->
-                        viewModel.navigationManager.navigateTo(
-                            createStudioDestination(
-                                studioId = studio.id,
-                                name = studio.name,
-                                parentId = itemId,
-                                parentName = st.data.title,
-                                includeItemTypes = includeItemTypes,
-                            ),
-                        )
-                    },
-                    onLongClickItem = { _, _ -> },
-                    onClickPlay = { _, _ -> },
-                    letterPosition = { viewModel.positionOfLetter(it) },
+                // Glassfin: as Genres, the grid only takes focus when the tab bar doesn't have it
+                val tabBarFocused = com.github.damontecres.wholphin.ui.glass.LocalGlassTabBarFocused.current
+                LaunchedEffect(Unit) { if (!tabBarFocused()) gridFocusRequester.tryRequestFocus() }
+                // Glassfin: Apple's category tiles, four across, clear of the tab bar
+                com.github.damontecres.wholphin.ui.glass.GlassGrid(
+                    items = state.studios,
+                    shape = com.github.damontecres.wholphin.ui.glass.LockupShape.Landscape,
                     gridFocusRequester = gridFocusRequester,
-                    showJumpButtons = false,
-                    showLetterButtons = true,
-                    modifier = Modifier.fillMaxSize(),
                     initialPosition = initialPosition,
-                    positionCallback = { columns, position ->
-                    },
-                    columns = columns,
-                    spacing = spacing,
-                    cardContent = { (item, index, onClick, onLongClick, widthPx, mod) ->
-                        StudioCard(
-                            studio = item,
-                            onClick = onClick,
-                            onLongClick = onLongClick,
-                            modifier = mod,
+                    letterPosition = { viewModel.positionOfLetter(it) },
+                    modifier = Modifier.fillMaxSize(),
+                ) { _, studio, focusRequester, onFocus ->
+                    if (studio == null) {
+                        com.github.damontecres.wholphin.ui.glass.PlaceholderTile(
+                            com.github.damontecres.wholphin.ui.glass.LockupShape.Landscape,
+                            reserveCaption = false,
                         )
-                    },
-                )
+                    } else {
+                        com.github.damontecres.wholphin.ui.glass.StudioTile(
+                            name = studio.name,
+                            imageUrl = studio.imageUrl,
+                            tint = rememberIdColor(studio.id, alpha = .4f),
+                            onClick = {
+                                viewModel.navigationManager.navigateTo(
+                                    createStudioDestination(
+                                        studioId = studio.id,
+                                        name = studio.name,
+                                        parentId = itemId,
+                                        parentName = st.data.title,
+                                        includeItemTypes = includeItemTypes,
+                                    ),
+                                )
+                            },
+                            onFocus = onFocus,
+                            focusRequester = focusRequester,
+                        )
+                    }
+                }
             }
         }
     }

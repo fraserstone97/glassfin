@@ -5,10 +5,14 @@ import androidx.compose.runtime.remember
 import com.github.damontecres.wholphin.data.model.BaseItem
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.imageApi
+import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.model.UUID
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ImageFormat
 import org.jellyfin.sdk.model.api.ImageType
+import org.jellyfin.sdk.model.api.ItemSortBy
+import timber.log.Timber
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -265,6 +269,34 @@ class ImageUrlService
 
         fun getUserImageUrl(userId: UUID) = api.imageApi.getUserImageUrl(userId)
 
+        private val posterMosaics = ConcurrentHashMap<UUID, List<Pair<UUID, String>>>()
+
+        /** Glassfin: what [posterMosaic] found for [parentId] earlier this session, if it has looked. */
+        fun cachedPosterMosaic(parentId: UUID): List<Pair<UUID, String>>? = posterMosaics[parentId]
+
+        /**
+         * Glassfin: up to four of a collection's titles that have a poster, as (id, poster tag),
+         * for its tile when the collection has no poster of its own. Asked once a session.
+         */
+        suspend fun posterMosaic(parentId: UUID): List<Pair<UUID, String>> {
+            posterMosaics[parentId]?.let { return it }
+            return try {
+                api.itemsApi
+                    .getItems(
+                        parentId = parentId,
+                        imageTypes = listOf(ImageType.PRIMARY),
+                        sortBy = listOf(ItemSortBy.PRODUCTION_YEAR, ItemSortBy.SORT_NAME),
+                        limit = MOSAIC_POSTERS,
+                        enableTotalRecordCount = false,
+                    ).content.items
+                    .mapNotNull { dto -> dto.imageTags?.get(ImageType.PRIMARY)?.let { dto.id to it } }
+                    .also { posterMosaics[parentId] = it }
+            } catch (e: Exception) {
+                Timber.w(e, "Couldn't get posters for %s", parentId)
+                emptyList()
+            }
+        }
+
         /**
          * Just a convenient way to get the image URL and remember it
          */
@@ -282,5 +314,6 @@ class ImageUrlService
 
         companion object {
             private const val QUALITY = 96
+            const val MOSAIC_POSTERS = 4
         }
     }

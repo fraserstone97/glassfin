@@ -67,6 +67,8 @@ message PlaybackOverrides{
   bool server_stereo_mix = 15;
   // Glassfin: true turns "Enhance Dialogue" off, so the app's stereo mix is a plain downmix
   bool plain_stereo_mix = 16;
+  // Glassfin: Audio Sync in ms by show (series id) or film (item id); positive holds the picture back
+  map<string, int32> audio_sync_ms = 17;
 }
 
 message PlaybackPreferences {

@@ -1,14 +1,13 @@
 package com.github.damontecres.wholphin.ui.glass.home
 
+import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -29,21 +27,24 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -60,10 +61,18 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.tv.material3.Text
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
+import com.github.damontecres.wholphin.data.model.BaseItem
+import com.github.damontecres.wholphin.preferences.DisplayToggle
+import com.github.damontecres.wholphin.services.ImageUrlService
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
 import com.github.damontecres.wholphin.ui.glass.GlassButton
 import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
@@ -74,7 +83,6 @@ import com.github.damontecres.wholphin.ui.glass.bakedShade
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.github.damontecres.wholphin.ui.glass.GlassLayout
 import com.github.damontecres.wholphin.ui.glass.GlassMotion
-import com.github.damontecres.wholphin.ui.glass.GlassSounds
 import com.github.damontecres.wholphin.ui.glass.GlassType
 import com.github.damontecres.wholphin.ui.glass.TileArt
 import com.github.damontecres.wholphin.ui.glass.ap
@@ -83,8 +91,11 @@ import com.github.damontecres.wholphin.ui.glass.glassUrl
 import com.github.damontecres.wholphin.ui.glass.headerLine
 import com.github.damontecres.wholphin.ui.glass.semibold
 import com.github.damontecres.wholphin.ui.tryRequestFocus
+import com.github.damontecres.wholphin.ui.util.LocalInterfaceCustomization
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.floor
@@ -99,6 +110,23 @@ internal const val MAX_DOTS = 8
 
 /** After a key press the timer restarts 1 s later. */
 private const val RESUME_AFTER_KEY_MS = 1000L
+
+/**
+ * Where a slide change may end by jumping to the slide (in slides; 1 = the screen width). The
+ * spring's default of 0.01 ended every change with a visible snap of about 19 px; at 0.002 the
+ * last step is about 4 px at the window's edge and under 1 px in the picture.
+ */
+internal const val HERO_SETTLE_THRESHOLD = 0.002f
+
+/** The active dot's fill moves in 40 steps (half a pixel each), not on every frame. */
+internal const val FILL_STEPS = 40
+
+/** How long the dot must have been filling, with the slides at rest, before the slide two along is loaded. */
+private const val WARM_AFTER_MS = 1000L
+
+/** The title logo's box in Apple px; its picture is decoded at this size. */
+private const val LOGO_BOX_W = 600
+private const val LOGO_BOX_H = 200
 
 /**
  * State shared by the hero's art (drawn behind the page) and its foreground (text, buttons and
@@ -117,6 +145,16 @@ class HeroState(
     /** Bumped on every key press so the timer restarts. */
     var keyPresses by mutableIntStateOf(0)
 
+    /**
+     * The slide the carousel last came to rest on. Its neighbours stay composed, so a change to
+     * either of them composes nothing new until it has finished.
+     */
+    var settled by mutableIntStateOf(if (count == 0) 0 else Math.floorMod(initial, count))
+        private set
+
+    /** The way the last change went: 1 forwards, -1 back. */
+    private var heading = 1
+
     val index: Int get() = if (count == 0) 0 else Math.floorMod(pos.targetValue.roundToInt(), count)
 
     /** Signed distance of slide i from the current position, wrapped round the carousel. */
@@ -128,29 +166,77 @@ class HeroState(
         return d
     }
 
-    /** This slide or either neighbour of the one in front (by target, so it changes per step). */
-    fun isNeighbour(i: Int): Boolean {
-        if (count <= 3) return true
-        val d = Math.floorMod(i - index, count)
-        return d == 0 || d == 1 || d == count - 1
+    /** Whether slide i is composed: the slide a change is heading to, or [settled] and its neighbours. */
+    fun isNeighbour(i: Int): Boolean = heroComposes(i, index, settled, count)
+
+    /** The slide whose pictures are loaded ahead of time, or -1 when every slide is composed. */
+    fun warmTarget(): Int = heroWarmTarget(settled, heading, count)
+
+    /** The dot is filling (the slideshow is running) and no change is under way. */
+    private val fillingAtRest: Boolean get() = fill.isRunning && !pos.isRunning
+
+    /**
+     * Returns once the dot has been filling for [ms] with the slides at rest, without a break. A
+     * change, a key press (which restarts the timer) or leaving the hero stops the fill, and the
+     * wait starts again.
+     */
+    suspend fun awaitSteadyFill(ms: Long) {
+        while (true) {
+            snapshotFlow { fillingAtRest }.first { it }
+            val broken = withTimeoutOrNull(ms) { snapshotFlow { fillingAtRest }.first { !it } }
+            if (broken == null && fillingAtRest) return
+        }
     }
 
     suspend fun step(by: Int) {
         if (count < 2) return
         fill.snapTo(0f)
+        if (by != 0) heading = if (by > 0) 1 else -1
         val target = floor(pos.targetValue + 0.5f) + by
-        pos.animateTo(target, GlassMotion.productScroll())
+        pos.animateTo(target, GlassMotion.productScroll(visibilityThreshold = HERO_SETTLE_THRESHOLD))
         // Keep the number small so wrapping never drifts.
         if (abs(pos.value) > count * 100) pos.snapTo(Math.floorMod(pos.value.roundToInt(), count).toFloat())
+        settled = Math.floorMod(pos.value.roundToInt(), count)
     }
 
     /** Finishes a change that was cut off partway, so two titles are never left half-blended. */
     suspend fun settle() {
         if (count < 2 || pos.isRunning) return
         val whole = floor(pos.value + 0.5f)
-        if (pos.value != whole) pos.animateTo(whole, GlassMotion.productScroll())
+        if (pos.value != whole) pos.animateTo(whole, GlassMotion.productScroll(visibilityThreshold = HERO_SETTLE_THRESHOLD))
+        settled = Math.floorMod(pos.value.roundToInt(), count)
     }
 }
+
+/**
+ * Whether slide [i] of [count] is composed while the carousel heads for [target] having last
+ * rested on [settled]: the target itself, and [settled] with its two neighbours. During a
+ * one-step change the target is already one of those, so nothing new is composed (or decoded)
+ * while the slides move; a quick second step brings its target in at once.
+ */
+internal fun heroComposes(
+    i: Int,
+    target: Int,
+    settled: Int,
+    count: Int,
+): Boolean {
+    if (count <= 3 || i == target) return true
+    val d = Math.floorMod(i - settled, count)
+    return d == 0 || d == 1 || d == count - 1
+}
+
+/**
+ * The slide two along from [settled] in the direction of travel ([heading] 1 or -1): the one that
+ * joins the composed slides when the next change finishes. -1 when every slide is composed anyway.
+ */
+internal fun heroWarmTarget(
+    settled: Int,
+    heading: Int,
+    count: Int,
+): Int = if (count <= 3) -1 else Math.floorMod(settled + 2 * heading, count)
+
+/** The active dot's fill (0..1) as a whole number of [FILL_STEPS]. */
+internal fun heroFillStep(fill: Float): Int = (fill.coerceIn(0f, 1f) * FILL_STEPS).toInt()
 
 /**
  * The hero's state for these slides. When the list changes (the hero refreshed while Home was
@@ -206,10 +292,44 @@ fun HeroArt(
     modifier: Modifier = Modifier,
 ) {
     val imageUrlService = LocalImageUrlService.current
-    val density = LocalDensity.current.density
+    val localDensity = LocalDensity.current
+    val density = localDensity.density
     val px = density / 2f
     val screenW = GlassLayout.SCREEN_W * px
     val screenH = GlassLayout.SCREEN_H * px
+    // The pictures' laid-out size in pixels, which is the size their images are decoded at.
+    val artSize = remember { IntArray(2) }
+
+    // Once the carousel has come to rest and the slideshow is running, the backdrop and logo of
+    // the slide two along are loaded into memory, asked for exactly as the hero will ask for them.
+    // That slide is composed when the next change finishes, and then appears from memory instead
+    // of being decoded and faded in just as the slides stop. GlassDebug "herowarm" switches this
+    // off, to compare.
+    val context = LocalContext.current
+    val currentSlides by rememberUpdatedState(slides)
+    LaunchedEffect(state, state.settled) {
+        // Only after a whole second of dot fill with the slides at rest, so the load never lands
+        // during a change (a key press mid-wait starts it again) or while the shelves scroll.
+        state.awaitSteadyFill(WARM_AFTER_MS)
+        if (GlassDebug.skip("herowarm") || GlassDebug.skip("heroimg")) return@LaunchedEffect
+        // Not one already composed (a quick double change heading there): it loads itself.
+        val ahead = state.warmTarget()
+        if (ahead < 0 || state.isNeighbour(ahead)) return@LaunchedEffect
+        val item = currentSlides.getOrNull(ahead)?.item ?: return@LaunchedEffect
+        val w = artSize[0]
+        val h = artSize[1]
+        if (w <= 0 || h <= 0) return@LaunchedEffect
+        val loader = context.imageLoader
+        imageUrlService.heroBackdropUrl(item, screenW, screenH)?.let {
+            loader.enqueue(warmRequest(context, it, w, h, Scale.FILL))
+        }
+        imageUrlService.heroLogoUrl(item)?.let {
+            with(localDensity) {
+                loader.enqueue(warmRequest(context, it, LOGO_BOX_W.ap.roundToPx(), LOGO_BOX_H.ap.roundToPx(), Scale.FIT))
+            }
+        }
+    }
+
     Box(
         modifier =
             modifier
@@ -229,16 +349,20 @@ fun HeroArt(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
+                    .onSizeChanged {
+                        artSize[0] = it.width
+                        artSize[1] = it.height
+                    }.graphicsLayer {
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                         val s = scrollPx().coerceAtLeast(0)
                         alpha = 1f - (s / (GlassLayout.HERO_FIRST_SHELF_SCROLL * px)).coerceIn(0f, 1f) * 0.62f
                     },
         ) {
         slides.forEachIndexed { i, slide ->
-            // Only this slide and its neighbours are composed; positions are read at draw time.
+            // Only the slide at rest, its neighbours and the slide a change is heading to are
+            // composed; positions are read at draw time.
             if (state.isNeighbour(i) && !GlassDebug.skip("heroimg")) {
-                val url = remember(slide.item.id) { imageUrlService.glassUrl(slide.item, TileArt.Backdrop, screenW.toInt(), screenH.toInt()) }
+                val url = remember(slide.item.id) { imageUrlService.heroBackdropUrl(slide.item, screenW, screenH) }
                 Box(
                     modifier =
                         Modifier
@@ -254,15 +378,15 @@ fun HeroArt(
                             Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    val o = state.offsetOf(i) * screenW
-                                    // The window moves o; the picture inside moves only 0.198 o.
-                                    translationX = -o * (1f - 380f / 1920f)
-                                }.drawWithCache {
-                                    onDrawWithContent {
-                                        drawContent()
-                                        val dim = (abs(state.offsetOf(i)) / 1.5f).coerceIn(0f, 0.67f)
-                                        if (dim > 0f) drawRect(Color.Black, alpha = dim)
-                                    }
+                                    val off = state.offsetOf(i)
+                                    // The window moves off × the screen width; the picture inside
+                                    // moves only 0.198 as far.
+                                    translationX = -off * screenW * (1f - 380f / 1920f)
+                                    // The leaving picture darkens by up to 67 %, drawn less opaque
+                                    // over the black behind it: the same pixels as a black layer on
+                                    // top, without another full-screen pass on every frame.
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                                    alpha = 1f - (abs(off) / 1.5f).coerceIn(0f, 0.67f)
                                 },
                     ) {
                         GlassImage(url = url, contentScale = ContentScale.Crop, fadeMs = 300)
@@ -283,16 +407,44 @@ fun HeroArt(
     }
 }
 
+/** A slide's full-screen backdrop; the same address whether drawn or loaded ahead. */
+private fun ImageUrlService.heroBackdropUrl(
+    item: BaseItem,
+    screenW: Float,
+    screenH: Float,
+): String? = glassUrl(item, TileArt.Backdrop, screenW.toInt(), screenH.toInt())
+
+/** A slide's title logo; the same address whether drawn or loaded ahead. */
+private fun ImageUrlService.heroLogoUrl(item: BaseItem): String? = glassUrl(item, TileArt.Logo, LOGO_BOX_W, 220)
+
+/**
+ * A request that loads [url] into memory exactly as the hero's picture of [w]×[h] pixels asks for
+ * it (the same size, scaling and precision), so that picture then finds it there.
+ */
+private fun warmRequest(
+    context: Context,
+    url: String,
+    w: Int,
+    h: Int,
+    scale: Scale,
+): ImageRequest =
+    ImageRequest
+        .Builder(context)
+        .data(url)
+        .size(w, h)
+        .scale(scale)
+        .precision(Precision.INEXACT)
+        .build()
+
 /**
  * The hero's foreground, laid out in the page's scroll column (888 px tall, so the first shelf
  * starts at y = 888): logo, header line, description, buttons and page dots. The text of each
  * slide stays put and cross-fades within 192 px of slide travel.
  *
- * Moving between titles (stepping right across the buttons to reach the next title was clumsy):
- * Down from the buttons lands on the page dots, where Left and Right flip through the
- * titles, with Apple's hero chevrons at the screen edges while the dots have focus. Left at Play
- * and Right at the last button still flip too. Up from the shelves skips the dots and lands on the
- * button last used.
+ * As in the TV app, Left at Play and Right at the last button flip through the titles, with
+ * Apple's hero chevrons at the screen edges for a moment. The page dots only show where you are:
+ * Down from the buttons goes straight to the first shelf, and Up from the shelves comes back to
+ * the button last used.
  */
 @Composable
 fun HeroForeground(
@@ -304,14 +456,22 @@ fun HeroForeground(
     playFocusRequester: FocusRequester,
     onFocus: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Down from the page dots: focus the first shelf; false leaves it to the focus search. */
-    onDownFromDots: () -> Boolean = { false },
+    /** Down from the buttons: focus the first shelf; false leaves it to the focus search. */
+    onDownToShelves: () -> Boolean = { false },
 ) {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     var focusedButton by remember { mutableIntStateOf(0) }
     val buttonsFocus = remember { FocusRequester() }
-    var dotsFocused by remember { mutableStateOf(false) }
+    // The chevrons show for a moment after each flip.
+    var flips by remember { mutableIntStateOf(0) }
+    var chevrons by remember { mutableStateOf(false) }
+    LaunchedEffect(flips) {
+        if (flips > 0) {
+            chevrons = true
+            delay(1_500)
+            chevrons = false
+        }
+    }
     val current = slides.getOrNull(state.index) ?: return
     Box(
         modifier =
@@ -325,7 +485,7 @@ fun HeroForeground(
                     }
                 }.focusGroup(),
     ) {
-        // Text for every nearby slide, cross-faded by its distance.
+        // Text for every composed slide (see HeroState.isNeighbour), cross-faded by its distance.
         slides.forEachIndexed { i, slide ->
             if (state.isNeighbour(i)) {
                 HeroText(
@@ -358,13 +518,21 @@ fun HeroForeground(
                         state.keyPresses++
                         when {
                             ev.key == Key.DirectionLeft && focusedButton == 0 -> {
+                                flips++
                                 scope.launch { state.step(-1) }
                                 true
                             }
 
                             ev.key == Key.DirectionRight && focusedButton == 2 -> {
+                                flips++
                                 scope.launch { state.step(1) }
                                 true
+                            }
+
+                            // Down lands on the first shelf (its remembered tile, or the first),
+                            // not on whichever tile sits nearest the buttons.
+                            ev.key == Key.DirectionDown -> {
+                                onDownToShelves()
                             }
 
                             else -> {
@@ -405,33 +573,15 @@ fun HeroForeground(
                 },
             )
         }
-        HeroChevrons(visible = dotsFocused && slides.size > 1, modifier = Modifier.align(Alignment.Center))
+        HeroChevrons(visible = chevrons && slides.size > 1, modifier = Modifier.align(Alignment.Center))
         if (slides.size > 1) {
             PageDots(
                 count = slides.size,
                 state = state,
-                focused = dotsFocused,
                 modifier =
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = (888 - 886).ap)
-                        .onFocusChanged { dotsFocused = it.isFocused }
-                        .onPreviewKeyEvent { ev ->
-                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            val by =
-                                when (ev.key) {
-                                    Key.DirectionLeft -> -1
-                                    Key.DirectionRight -> 1
-                                    // Down always lands on the first shelf (its remembered tile, or
-                                    // the first), not on whichever tile sits nearest the dots.
-                                    Key.DirectionDown -> return@onPreviewKeyEvent onDownFromDots()
-                                    else -> return@onPreviewKeyEvent false
-                                }
-                            state.keyPresses++
-                            GlassSounds.move(context, if (by < 0) 0.3f else 0.7f)
-                            scope.launch { state.step(by) }
-                            true
-                        }.focusable(),
+                        .padding(bottom = (888 - 886).ap),
             )
         }
     }
@@ -446,14 +596,16 @@ private fun HeroChevrons(
     visible: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(200, easing = LinearEasing), label = "chevrons")
-    if (alpha == 0f) return
+    val alpha = animateFloatAsState(if (visible) 1f else 0f, tween(200, easing = LinearEasing), label = "chevrons")
+    // The fade itself is read only by the layer, so it redraws without composing again.
+    val shown by remember { derivedStateOf { alpha.value > 0f } }
+    if (!shown) return
     Row(
         modifier =
             modifier
                 .fillMaxWidth()
                 .padding(horizontal = 40.ap)
-                .graphicsLayer { this.alpha = alpha },
+                .graphicsLayer { this.alpha = alpha.value },
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         HeroChevron(pointsRight = false)
@@ -486,8 +638,9 @@ private fun HeroText(
     modifier: Modifier = Modifier,
 ) {
     val imageUrlService = LocalImageUrlService.current
+    val toggles = LocalInterfaceCustomization.current.enabledDisplayToggles
     val dto = slide.item.data
-    val logo = remember(slide.item.id) { imageUrlService.glassUrl(slide.item, TileArt.Logo, 600, 220) }
+    val logo = remember(slide.item.id) { imageUrlService.heroLogoUrl(slide.item) }
     Column(
         modifier =
             modifier
@@ -500,9 +653,9 @@ private fun HeroText(
         Box(
             modifier =
                 Modifier
-                    .widthIn(max = 600.ap)
-                    .heightIn(max = 200.ap)
-                    .height(200.ap)
+                    .widthIn(max = LOGO_BOX_W.ap)
+                    .heightIn(max = LOGO_BOX_H.ap)
+                    .height(LOGO_BOX_H.ap)
                     .fillMaxWidth(),
             contentAlignment = Alignment.BottomStart,
         ) {
@@ -525,7 +678,10 @@ private fun HeroText(
                 color = GlassColors.Description,
                 maxLines = 1,
             )
-            dto.officialRating?.takeIf { it.isNotBlank() }?.let { RatingBox(it) }
+            // Shown unless Official Rating is unticked under Settings > Advanced > Ratings.
+            dto.officialRating
+                ?.takeIf { it.isNotBlank() && DisplayToggle.OFFICIAL_RATING in toggles }
+                ?.let { RatingBox(it) }
         }
         dto.overview?.takeIf { it.isNotBlank() }?.let {
             Text(
@@ -543,39 +699,65 @@ private fun HeroText(
     }
 }
 
-/** An outlined age rating box, as Apple draws "15" or "TV-MA" after the header line. */
+/**
+ * An outlined age rating box, as Apple draws "15" or "TV-MA" after the header line. The outline
+ * is drawn by the label's own node, straight before its letters, so an empty box can't show: no
+ * label (blank, or only a country prefix such as "GB-") means no box at all. The outline is the
+ * same weight as the badges on title pages.
+ */
 @Composable
 fun RatingBox(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    Box(
+    val label = remember(text) { ratingLabel(text) }
+    if (label.isEmpty()) return
+    Text(
+        text = label,
+        style = GlassType.Caption2.semibold,
+        color = GlassColors.Description,
+        maxLines = 1,
         modifier =
             modifier
-                .border(2.ap, GlassColors.Description, RoundedCornerShape(5.ap))
-                .padding(horizontal = 8.ap, vertical = 1.ap),
-    ) {
-        Text(
-            text = text.replace(Regex("^[A-Z]{2}-"), ""),
-            style = GlassType.Caption2.semibold,
-            color = GlassColors.Description,
-            maxLines = 1,
-        )
-    }
+                .drawBehind {
+                    val w = 2f * density / 2f
+                    drawRoundRect(
+                        color = GlassColors.Description.copy(alpha = 0.45f),
+                        topLeft = Offset(w / 2f, w / 2f),
+                        size = Size(size.width - w, size.height - w),
+                        cornerRadius = CornerRadius(5f * density / 2f),
+                        style = Stroke(width = w),
+                    )
+                }.padding(horizontal = 8.ap, vertical = 1.ap),
+    )
 }
+
+/**
+ * "GB-12A" → "12A": a country prefix goes. US ratings that look like one stay whole ("TV-14",
+ * "PG-13", "NC-17"). Blank when there's nothing to show.
+ */
+internal fun ratingLabel(rating: String): String {
+    val t = rating.trim()
+    val m = Regex("^([A-Z]{2})-(.*)$").find(t) ?: return t
+    return if (m.groupValues[1] in NOT_COUNTRIES) t else m.groupValues[2].trim()
+}
+
+private val NOT_COUNTRIES = setOf("TV", "PG", "NC")
 
 /**
  * Apple's page control: 10 px dots 12 px apart, the active one a 30 px pill filling white as
  * the slide's timer runs, inactive ones white 25 %, on a black 40 % pill (padding 15 × 8,
- * radius 15). Width changes take 280 ms, moving between dots 200 ms. Focused (Glassfin: the dots
- * flip titles), the pill grows 15 % and turns frosted white, like a focused glass button.
+ * radius 15). Width changes take 280 ms, moving between dots 200 ms. Not focusable, as on tvOS.
+ *
+ * All of it is drawn by one node of a fixed size: the dots' animated sizes and the fill are read
+ * only while drawing, so a change redraws the dots without composing or laying them out again,
+ * and the fill redraws in half-pixel steps (about 7 times a second) rather than on every frame.
  */
 @Composable
 fun PageDots(
     count: Int,
     state: HeroState,
     modifier: Modifier = Modifier,
-    focused: Boolean = false,
 ) {
     if (count < 2) return
     val active = state.index
@@ -586,55 +768,59 @@ fun PageDots(
     var windowStart by remember(count) { mutableIntStateOf(0) }
     val start = dotWindowStart(count, active, windowStart)
     SideEffect { windowStart = start }
-    val lift by animateFloatAsState(
-        if (focused) 1f else 0f,
-        tween(if (focused) GlassMotion.BUTTON_IN_MS else GlassMotion.BUTTON_OUT_MS),
-        label = "dotsFocus",
-    )
-    Row(
+    val activeSlot = active - start
+    val widths =
+        List(slots) { slot ->
+            val moreBeyond = (slot == 0 && start > 0) || (slot == slots - 1 && start + slots < count)
+            animateFloatAsState(if (slot == activeSlot) 30f else if (moreBeyond) 6f else 10f, tween(280, easing = LinearEasing), label = "dot")
+        }
+    val heights =
+        List(slots) { slot ->
+            val moreBeyond = (slot == 0 && start > 0) || (slot == slots - 1 && start + slots < count)
+            animateFloatAsState(if (moreBeyond && slot != activeSlot) 6f else 10f, tween(280, easing = LinearEasing), label = "dotH")
+        }
+    val fillStep = remember(state) { derivedStateOf { heroFillStep(state.fill.value) } }
+    // The box is as wide as the pill can be (every dot full size); the pill is drawn centred in
+    // it at its current width, which only narrows when the end dots shrink.
+    val widest = PILL_PAD_X * 2 + 30 + (10 + DOT_GAP) * (slots - 1)
+    Box(
         modifier =
             modifier
-                .graphicsLayer {
-                    scaleX = 1f + 0.15f * lift
-                    scaleY = 1f + 0.15f * lift
-                }.drawWithCache {
-                    val r = androidx.compose.ui.geometry.CornerRadius(15f * density / 2f)
-                    onDrawBehind {
-                        drawRoundRect(Color.Black.copy(alpha = 0.4f * (1f - lift)), cornerRadius = r)
-                        if (lift > 0f) drawRoundRect(Color.White.copy(alpha = 0.28f * lift), cornerRadius = r)
+                .size(width = widest.ap, height = (PILL_PAD_Y * 2 + 10).ap)
+                // Its own display list, so a fill step re-records only the dots, not the page.
+                .graphicsLayer()
+                .drawBehind {
+                    val p = density / 2f
+                    var pill = PILL_PAD_X * 2f + DOT_GAP * (slots - 1)
+                    for (w in widths) pill += w.value
+                    val left = (size.width - pill * p) / 2f
+                    drawRoundRect(
+                        Color.Black.copy(alpha = 0.4f),
+                        topLeft = Offset(left, 0f),
+                        size = Size(pill * p, size.height),
+                        cornerRadius = CornerRadius(15f * p),
+                    )
+                    var x = left + PILL_PAD_X * p
+                    for (slot in 0 until slots) {
+                        val w = widths[slot].value * p
+                        val h = heights[slot].value * p
+                        val y = (size.height - h) / 2f
+                        val r = CornerRadius(h / 2f)
+                        drawRoundRect(Color.White.copy(alpha = 0.25f), topLeft = Offset(x, y), size = Size(w, h), cornerRadius = r)
+                        if (slot == activeSlot) {
+                            val f = fillStep.value / FILL_STEPS.toFloat()
+                            drawRoundRect(Color.White, topLeft = Offset(x, y), size = Size(h + (w - h) * f, h), cornerRadius = r)
+                        }
+                        x += w + DOT_GAP * p
                     }
-                }.padding(horizontal = 15.ap, vertical = 8.ap),
-        horizontalArrangement = Arrangement.spacedBy(12.ap),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        repeat(slots) { slot ->
-            val i = start + slot
-            val isActive = i == active
-            val moreBeyond = (slot == 0 && start > 0) || (slot == slots - 1 && start + slots < count)
-            val w by animateFloatAsState(if (isActive) 30f else if (moreBeyond) 6f else 10f, tween(280, easing = LinearEasing), label = "dot")
-            val h by animateFloatAsState(if (moreBeyond && !isActive) 6f else 10f, tween(280, easing = LinearEasing), label = "dotH")
-            Box(
-                modifier =
-                    Modifier
-                        .size(width = w.ap, height = h.ap)
-                        .drawWithCache {
-                            val r = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
-                            onDrawBehind {
-                                drawRoundRect(Color.White.copy(alpha = 0.25f), cornerRadius = r)
-                                if (isActive) {
-                                    val f = state.fill.value.coerceIn(0f, 1f)
-                                    drawRoundRect(
-                                        Color.White,
-                                        size = Size(size.height + (size.width - size.height) * f, size.height),
-                                        cornerRadius = r,
-                                    )
-                                }
-                            }
-                        },
-            )
-        }
-    }
+                },
+    )
 }
+
+/** The page control's padding and the gap between its dots, in Apple px. */
+private const val PILL_PAD_X = 15
+private const val PILL_PAD_Y = 8
+private const val DOT_GAP = 12
 
 /**
  * The first title shown by the page dots: [previous] unless [active] has moved into the window's

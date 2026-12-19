@@ -26,6 +26,8 @@ private fun getRecommendedRows(
 ) = listOf(
     RecommendedRow(
         title = R.string.continue_watching,
+        landscape = true,
+        onePerShow = true,
         handler = GetResumeItemsRequestHandler,
         request =
             GetResumeItemsRequest(
@@ -38,6 +40,7 @@ private fun getRecommendedRows(
     ),
     RecommendedRow(
         title = R.string.next_up,
+        landscape = true,
         handler = GetNextUpRequestHandler,
         request =
             GetNextUpRequest(
@@ -51,6 +54,7 @@ private fun getRecommendedRows(
     ),
     RecommendedRow(
         title = R.string.recently_released,
+        landscape = true,
         handler = GetItemsRequestHandler,
         request =
             GetItemsRequest(
@@ -78,6 +82,7 @@ private fun getRecommendedRows(
     ),
     RecommendedRow(
         title = R.string.recently_added,
+        landscape = true,
         handler = GetItemsRequestHandler,
         request =
             GetItemsRequest(

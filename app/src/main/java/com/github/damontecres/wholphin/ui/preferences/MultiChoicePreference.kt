@@ -24,6 +24,7 @@ fun <T> MultiChoicePreference(
     subtitleDisplay: @Composable (index: Int, item: T) -> Unit = { _, item -> },
     optionLabel: (Int, T) -> String = { _, item -> item.toString() },
     optionSubtitle: @Composable (Int) -> String? = { null },
+    minSelected: Int = 0,
 ) {
 //    val values = stringArrayResource(preference.displayValues).toList()
 //    val summary =
@@ -37,12 +38,9 @@ fun <T> MultiChoicePreference(
         }
 
     val onClick = { item: T ->
-        if (selectedValues.contains(item)) {
-            selectedValues.remove(item)
-        } else {
-            selectedValues.add(item)
+        if (toggleChoice(selectedValues, item, minSelected)) {
+            onValueChange.invoke(selectedValues.toList())
         }
-        onValueChange.invoke(selectedValues.toList())
     }
 
     // Glassfin: the options open as their own Settings page; each ticks and unticks in place.
@@ -68,3 +66,18 @@ fun <T> MultiChoicePreference(
         )
     }
 }
+
+/**
+ * Ticks [item] if it isn't in [selected], or unticks it if it is. An untick that would leave
+ * fewer than [minSelected] ticked is ignored. Returns true when [selected] changed.
+ */
+internal fun <T> toggleChoice(
+    selected: MutableSet<T>,
+    item: T,
+    minSelected: Int,
+): Boolean =
+    if (item in selected) {
+        selected.size > minSelected && selected.remove(item)
+    } else {
+        selected.add(item)
+    }

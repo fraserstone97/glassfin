@@ -1,16 +1,24 @@
 package com.github.damontecres.wholphin.ui.components
 
 import android.content.Context
-import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -24,14 +32,17 @@ import com.github.damontecres.wholphin.services.MediaManagementService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.ServerReportService
 import com.github.damontecres.wholphin.services.deleteItem
-import com.github.damontecres.wholphin.ui.cards.GridCard
+import com.github.damontecres.wholphin.ui.AspectRatio
 import com.github.damontecres.wholphin.ui.data.AddPlaylistViewModel
-import com.github.damontecres.wholphin.ui.detail.CardGrid
 import com.github.damontecres.wholphin.ui.equalsNotNull
+import com.github.damontecres.wholphin.ui.glass.GlassGrid
+import com.github.damontecres.wholphin.ui.glass.ItemTile
+import com.github.damontecres.wholphin.ui.glass.LocalGlassTopInset
+import com.github.damontecres.wholphin.ui.glass.LockupShape
+import com.github.damontecres.wholphin.ui.glass.gridColumns
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.nav.Destination
-import com.github.damontecres.wholphin.ui.rememberInt
 import com.github.damontecres.wholphin.ui.showToast
 import com.github.damontecres.wholphin.ui.tryRequestFocus
 import com.github.damontecres.wholphin.util.ApiRequestPager
@@ -44,6 +55,7 @@ import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,7 +63,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.jellyfin.sdk.api.client.ApiClient
 import timber.log.Timber
-import java.util.UUID
 
 @HiltViewModel(assistedFactory = ItemGridViewModel.Factory::class)
 class ItemGridViewModel
@@ -180,6 +191,10 @@ data class ItemGridState(
     val items: DataLoadingState<List<BaseItem?>> = DataLoadingState.Pending,
 )
 
+/** Space above the page title, as on the library pages, and the title's height until measured. */
+private val GRID_TITLE_TOP = 25.dp
+private val GRID_TITLE_H = 48.dp
+
 /**
  * Display a grid of a list of arbitrary items [com.github.damontecres.wholphin.data.ExtrasItem]
  */
@@ -209,45 +224,57 @@ fun ItemGrid(
         }
 
         is DataLoadingState.Success<List<BaseItem?>> -> {
-            var position by rememberInt(destination.initialPosition)
             val focusRequester = remember { FocusRequester() }
             LaunchedEffect(Unit) {
                 focusRequester.tryRequestFocus()
             }
-
-            Column(modifier = modifier) {
-                GridTitle(destination.title.getString())
-
-                CardGrid(
-                    pager = st.data,
-                    onClickItem = { index: Int, item: BaseItem ->
-                        position = index
-                        viewModel.navigateTo(item.destination(index))
-                    },
-                    onLongClickItem = { index: Int, item: BaseItem ->
-                        position = index
-                        contextMenu.showContextMenu(index, item)
-                    },
-                    onClickPlay = { _, item -> viewModel.navigateTo(Destination.Playback(item)) },
-                    letterPosition = { c: Char -> 0 },
-                    gridFocusRequester = focusRequester,
-                    showJumpButtons = false,
-                    showLetterButtons = false,
-                    initialPosition = destination.initialPosition,
-                    spacing = destination.viewOptions.spacing.dp,
-                    cardContent = @Composable { (item, index, onClick, onLongClick, widthPx, mod) ->
-                        GridCard(
+            // Glassfin: a tvOS grid under the page title, as the library pages: the title fades
+            // once the grid scrolls, which then runs under where it was.
+            val shape =
+                when (destination.viewOptions.aspectRatio) {
+                    AspectRatio.TALL -> LockupShape.Poster
+                    AspectRatio.SQUARE -> LockupShape.Square
+                    AspectRatio.WIDE, AspectRatio.FOUR_THREE -> LockupShape.Landscape
+                }
+            val density = LocalDensity.current
+            // The title's height, kept at its largest so the grid doesn't jump as it fades away
+            var titleH by remember { mutableStateOf(GRID_TITLE_H) }
+            var showTitle by remember { mutableStateOf(destination.initialPosition < shape.gridColumns) }
+            Box(modifier = modifier) {
+                CompositionLocalProvider(LocalGlassTopInset provides GRID_TITLE_TOP + titleH) {
+                    GlassGrid(
+                        items = st.data,
+                        shape = shape,
+                        gridFocusRequester = focusRequester,
+                        initialPosition = destination.initialPosition,
+                        onPlay = { _, item -> viewModel.navigateTo(Destination.Playback(item)) },
+                        positionCallback = { columns, pos -> showTitle = pos < columns },
+                        modifier = Modifier.fillMaxSize(),
+                    ) { index, item, tileFocus, onFocus ->
+                        ItemTile(
                             item = item,
-                            onClick = onClick,
-                            onLongClick = onLongClick,
-                            fillWidth = widthPx,
-                            modifier = mod,
-                            imageAspectRatio = destination.viewOptions.aspectRatio.ratio,
+                            shape = shape,
+                            onClick = { viewModel.navigateTo(it.destination(index)) },
+                            onLongClick = { contextMenu.showContextMenu(index, it) },
+                            onFocus = onFocus,
+                            focusRequester = tileFocus,
                         )
-                    },
-                    columns = destination.viewOptions.columns,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                    }
+                }
+                AnimatedVisibility(
+                    visible = showTitle,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier =
+                        Modifier
+                            .padding(top = GRID_TITLE_TOP)
+                            .onSizeChanged {
+                                val h = with(density) { it.height.toDp() }
+                                if (h > titleH) titleH = h
+                            },
+                ) {
+                    GridTitle(destination.title.getString())
+                }
             }
         }
     }

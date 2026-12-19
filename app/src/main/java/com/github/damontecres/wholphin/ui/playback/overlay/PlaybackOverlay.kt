@@ -1,18 +1,22 @@
 package com.github.damontecres.wholphin.ui.playback.overlay
 
-import com.github.damontecres.wholphin.ui.glass.ap
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.core.tween
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOut
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -20,48 +24,75 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableLongState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Chapter
 import com.github.damontecres.wholphin.data.model.PlaylistItem
 import com.github.damontecres.wholphin.ui.AppColors
-import com.github.damontecres.wholphin.ui.components.TimeDisplay
+import com.github.damontecres.wholphin.ui.LocalImageUrlService
+import com.github.damontecres.wholphin.ui.glass.GlassDebug
+import com.github.damontecres.wholphin.ui.glass.GlassType
+import com.github.damontecres.wholphin.ui.glass.ShadeCache
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.semibold
 import com.github.damontecres.wholphin.ui.playback.AnalyticsState
 import com.github.damontecres.wholphin.ui.playback.ControllerViewState
 import com.github.damontecres.wholphin.ui.playback.CurrentPlayback
 import com.github.damontecres.wholphin.ui.playback.PlaybackDialogType
+import com.github.damontecres.wholphin.ui.util.LocalClock
+import kotlinx.coroutines.delay
 import org.jellyfin.sdk.model.api.MediaSegmentDto
 import org.jellyfin.sdk.model.api.TrickplayInfo
+import kotlin.math.roundToInt
 import kotlin.time.Duration
 
 /**
  * The overlay during playback showing controls, seek preview image, debug info, etc
+ *
+ * @param seekBarState the page's seek state, for the scrub bar's click-to-seek; when left out, the
+ * one [rememberSeekBarState] made for [player] is used
  */
+@OptIn(UnstableApi::class)
 @Composable
 fun PlaybackOverlay(
     item: BaseItem?,
@@ -89,13 +120,29 @@ fun PlaybackOverlay(
     trickplayUrlFor: (Int) -> String? = { null },
     onClickPlaylist: (BaseItem) -> Unit = {},
     seekBarInteractionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    seekBarState: SeekBarState? = null,
 ) {
     val seekBarFocused by seekBarInteractionSource.collectIsFocusedAsState()
-    // Will be used for preview/trick play images
-    var seekProgressMs by remember(seekBarFocused) { mutableLongStateOf(player.currentPosition) }
-    var seekProgressPercent = (seekProgressMs.toDouble() / player.duration).toFloat()
+    // Where the preview picture is: playback's position as the bar gains focus, then the head the
+    // bar reports. Losing focus keeps the last one, so the picture doesn't jump as it fades away.
+    val lastPreview = remember { arrayOfNulls<MutableLongState>(1) }
+    val previewPosition =
+        remember(seekBarFocused) {
+            lastPreview[0]?.takeIf { !seekBarFocused }
+                ?: mutableLongStateOf(player.currentPosition).also { lastPreview[0] = it }
+        }
+    val currentPreview by rememberUpdatedState(previewPosition)
 
     val density = LocalDensity.current
+    val trickplayImages = rememberTrickplayImages(trickplayInfo, trickplayUrlFor)
+    val scrubHooks =
+        remember(player, seekBarState) {
+            ScrubHooks(
+                commit = { resume -> (seekBarState ?: SeekBarState.of(player))?.commitNow(resume) },
+                isSeekPending = { (seekBarState ?: SeekBarState.of(player))?.isSeekPending == true },
+                onHead = { currentPreview.longValue = it },
+            )
+        }
 
     // Glassfin: where the scrub bar's top sits, from the overlay's bottom, for the preview picture.
     var overlayBottomPx by remember { mutableFloatStateOf(0f) }
@@ -113,6 +160,41 @@ fun PlaybackOverlay(
         state = newState
     }
 
+    // The dimming and the clock come and go with the controls, read only while drawing so the
+    // fade redraws without recomposing.
+    val controlsShown = controllerViewState.controlsVisible && !showDebugInfo
+    val overlayFade =
+        animateFloatAsState(
+            targetValue = if (controlsShown) 1f else 0f,
+            animationSpec = tween(if (controlsShown) 400 else HIDE_MS),
+            label = "overlay fade",
+        )
+    val overlayDrawn by remember { derivedStateOf { overlayFade.value > 0f } }
+
+    // Sheets for the scrub preview: the ones around playback as the bar gains focus, dropped a
+    // moment after the controls go away.
+    LaunchedEffect(seekBarFocused, trickplayImages) {
+        if (seekBarFocused) trickplayImages?.prefetchAround(player.currentPosition)
+    }
+    LaunchedEffect(controllerViewState.controlsVisible, trickplayImages) {
+        if (!controllerViewState.controlsVisible) {
+            delay(TRICKPLAY_KEEP_MS)
+            trickplayImages?.clear()
+        }
+    }
+    // The Info, chapter and Up Next stills load once the controls have finished arriving, so
+    // they're in memory before any of those rows slides in.
+    val context = LocalContext.current
+    val imageUrlService = LocalImageUrlService.current
+    LaunchedEffect(controllerViewState.controlsVisible, item, chapters, queue, nextEnabled) {
+        if (controllerViewState.controlsVisible) {
+            delay(ROW_STILLS_DELAY_MS)
+            item?.let { queueStillUrl(imageUrlService, it, density.density) }?.let { prefetchRowStill(context, it, density.density) }
+            prefetchChapterStills(context, imageUrlService, density.density, chapters, player.currentPosition)
+            if (nextEnabled) prefetchQueueStills(context, imageUrlService, density.density, queue)
+        }
+    }
+
     Box(
         modifier =
             modifier.onGloballyPositioned {
@@ -120,46 +202,65 @@ fun PlaybackOverlay(
             },
         contentAlignment = Alignment.BottomCenter,
     ) {
-        AnimatedVisibility(
-            visible = controllerViewState.controlsVisible && !showDebugInfo,
-            enter = fadeIn(tween(400)),
-            exit = fadeOut(tween(300)),
-            modifier = Modifier.matchParentSize(),
-        ) {
-            // Glassfin: tvOS's dimming rises from the bottom and leaves the picture above clear.
-            val scrimBrush =
-                remember {
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.42f to Color.Transparent,
-                        0.7f to Color.Black.copy(alpha = 0.32f),
-                        1f to Color.Black.copy(alpha = 0.72f),
-                    )
-                }
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .background(scrimBrush),
-            )
-        }
+        // Glassfin: tvOS's dimming rises from the bottom and leaves the picture above clear. Only
+        // the part that darkens is drawn, from a small baked picture of the gradient, faded as it
+        // is drawn rather than through a layer.
+        Box(
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(SCRIM_HEIGHT)
+                    .drawWithCache {
+                        val w = size.width.roundToInt()
+                        val h = size.height.roundToInt()
+                        if (w <= 0 || h <= 0) return@drawWithCache onDrawBehind { }
+                        val shade =
+                            ShadeCache.get("player-scrim", w, h, this) {
+                                drawRect(
+                                    Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        0.483f to Color.Black.copy(alpha = 0.32f),
+                                        1f to Color.Black.copy(alpha = 0.72f),
+                                    ),
+                                )
+                            }
+                        onDrawBehind {
+                            val a = overlayFade.value
+                            if (a <= 0f || GlassDebug.skip("scrim")) return@onDrawBehind
+                            drawImage(
+                                image = shade,
+                                srcOffset = IntOffset.Zero,
+                                srcSize = IntSize(shade.width, shade.height),
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(w, h),
+                                alpha = a,
+                                filterQuality = FilterQuality.Low,
+                            )
+                        }
+                    },
+        )
 
         AnimatedContent(
             targetState = state,
             label = "controls transition",
+            // Rows stay anchored to the bottom, and nothing animates the container's size: the
+            // controller stages its own entry in place.
+            contentAlignment = Alignment.BottomCenter,
             transitionSpec = {
                 if (initialState == OverlayViewState.HIDDEN || targetState == OverlayViewState.HIDDEN) {
-                    // The controller stages its own entry; leaving is a plain fade.
-                    fadeIn(tween(1)).togetherWith(fadeOut(tween(300)))
+                    // Leaving fades each part as it draws (see hideFade), not through a layer
+                    fadeIn(tween(1)) togetherWith ExitTransition.None using null
                 } else if (targetState.ordinal > initialState.ordinal) {
                     // Moving down, so move content up
-                    (slideInVertically { it / 2 } + fadeIn()).togetherWith(slideOutVertically { -it / 2 } + fadeOut())
+                    (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { -it / 2 } + fadeOut()) using null
                 } else {
                     // Moving up
-                    (slideInVertically { -it / 2 } + fadeIn()).togetherWith(slideOutVertically { it / 2 } + fadeOut())
+                    (slideInVertically { -it / 2 } + fadeIn()) togetherWith (slideOutVertically { it / 2 } + fadeOut()) using null
                 }
             },
         ) { targetState ->
+            val hide = hideFade { state == OverlayViewState.HIDDEN }
             when (targetState) {
                 OverlayViewState.HIDDEN -> {
                     // Necessary so the bounds for animation are full width
@@ -167,12 +268,6 @@ fun PlaybackOverlay(
                 }
 
                 OverlayViewState.CONTROLLER -> {
-                    if (seekBarFocused) {
-                        LaunchedEffect(Unit) {
-                            seekProgressPercent =
-                                (player.currentPosition.toFloat() / player.duration)
-                        }
-                    }
                     val nextState =
                         remember(chapters, nextEnabled) {
                             if (chapters.isNotEmpty()) {
@@ -199,7 +294,8 @@ fun PlaybackOverlay(
                         onClickPlaybackDialogType = onClickPlaybackDialogType,
                         onSeekBarChange = {
                             onSeekBarChange(it)
-                            seekProgressMs = it
+                            trickplayImages?.onScrub(fromMs = currentPreview.longValue, toMs = it)
+                            currentPreview.longValue = it
                         },
                         currentSegment = currentSegment,
                         onChangeState = onChangeState,
@@ -215,7 +311,30 @@ fun PlaybackOverlay(
                                     controllerHeight = with(density) { it.size.height.toDp() }
                                 },
                         seekBarInteractionSource = seekBarInteractionSource,
+                        exitAlpha = { hide.value },
+                        scrubHooks = scrubHooks,
+                        hasInfo = item != null,
                     )
+                }
+
+                OverlayViewState.INFO -> {
+                    if (item != null) {
+                        InfoRowOverlay(
+                            item = item,
+                            player = player,
+                            controllerViewState = controllerViewState,
+                            downState =
+                                if (chapters.isNotEmpty()) {
+                                    OverlayViewState.CHAPTERS
+                                } else if (nextEnabled) {
+                                    OverlayViewState.QUEUE
+                                } else {
+                                    null
+                                },
+                            onChangeState = onChangeState,
+                            modifier = Modifier.fillMaxWidth().fadedBy(hide),
+                        )
+                    }
                 }
 
                 OverlayViewState.CHAPTERS -> {
@@ -226,7 +345,7 @@ fun PlaybackOverlay(
                             chapters = chapters,
                             hasNext = nextEnabled,
                             onChangeState = onChangeState,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().fadedBy(hide),
                         )
                     }
                 }
@@ -246,7 +365,7 @@ fun PlaybackOverlay(
                                 },
                             onChangeState = onChangeState,
                             onClickPlaylist = onClickPlaylist,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().fadedBy(hide),
                         )
                     }
                 }
@@ -254,13 +373,16 @@ fun PlaybackOverlay(
         }
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            // Trickplay: the preview picture rides above the playhead while scrubbing.
+            // Trickplay: the preview picture rides above the playhead while scrubbing. It grows
+            // out of the playhead on its own small layer; nothing full-screen is faded.
             AnimatedVisibility(
-                visible = controllerViewState.controlsVisible && seekProgressPercent >= 0 && seekBarFocused,
-                enter = fadeIn(tween(200)) + scaleIn(tween(250), initialScale = 0.92f),
-                exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.96f),
+                visible = controllerViewState.controlsVisible && seekBarFocused && player.duration > 0,
+                enter = EnterTransition.None,
+                exit = ExitTransition.None,
                 modifier = Modifier.matchParentSize(),
             ) {
+                val seekProgressMs = previewPosition.longValue
+                val seekProgressPercent = (seekProgressMs.toDouble() / player.duration).toFloat()
                 val barFromBottom = with(density) { (overlayBottomPx - barTopPx).coerceAtLeast(0f).toDp() }
                 Box(
                     modifier =
@@ -275,12 +397,21 @@ fun PlaybackOverlay(
                                 .align(Alignment.BottomStart)
                                 .offsetByPercent(
                                     xPercentage = seekProgressPercent.coerceIn(0f, 1f),
-                                ).padding(bottom = barFromBottom + 28.ap),
+                                ).padding(bottom = barFromBottom + 28.ap)
+                                .animateEnterExit(
+                                    enter =
+                                        fadeIn(tween(200)) +
+                                            scaleIn(tween(250), initialScale = 0.92f, transformOrigin = PREVIEW_ORIGIN),
+                                    exit =
+                                        fadeOut(tween(150)) +
+                                            scaleOut(tween(150), targetScale = 0.96f, transformOrigin = PREVIEW_ORIGIN),
+                                ),
                     ) {
                         TrickplayPreview(
                             seekProgressMs = seekProgressMs,
                             trickplayInfo = trickplayInfo,
                             trickplayUrlFor = trickplayUrlFor,
+                            images = trickplayImages,
                         )
                     }
                 }
@@ -288,15 +419,14 @@ fun PlaybackOverlay(
         }
 
         // Glassfin: no logo at the top; tvOS keeps the picture clear above the controls.
-        AnimatedVisibility(
-            visible = !showDebugInfo && showClock && controllerViewState.controlsVisible,
-            enter = slideIn { IntOffset(x = it.width / 2, y = -it.height / 2) } + fadeIn(),
-            exit = slideOut { IntOffset(x = it.width / 2, y = -it.height / 2) } + fadeOut(),
-            modifier =
-                Modifier
-                    .align(Alignment.TopEnd),
-        ) {
-            TimeDisplay()
+        if (showClock && (controlsShown || overlayDrawn)) {
+            PlayerClock(
+                alpha = { overlayFade.value },
+                modifier =
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 80.ap, top = 54.ap),
+            )
         }
 
         // Debug overlay
@@ -338,11 +468,74 @@ fun PlaybackOverlay(
 }
 
 /**
+ * The fade as the controls hide, for content of the controls' AnimatedContent: 1, falling to 0
+ * over [HIDE_MS] while this content leaves and [hiding] says the controls are going away. Read it
+ * only while drawing; AnimatedContent keeps the content until it has finished.
+ */
+@Composable
+private fun AnimatedContentScope.hideFade(hiding: () -> Boolean): State<Float> =
+    transition.animateFloat(transitionSpec = { tween(HIDE_MS) }, label = "hide") {
+        if (it == EnterExitState.PostExit && hiding()) 0f else 1f
+    }
+
+/** Fades content by [fade] as each part draws, so nothing is drawn offscreen first. */
+private fun Modifier.fadedBy(fade: State<Float>): Modifier =
+    graphicsLayer {
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+        alpha = fade.value
+    }
+
+/**
+ * tvOS's clock at the top right over the video, in tabular figures so it holds still. Nothing
+ * dims the top of the picture, so a soft shadow keeps it readable over a bright sky or a white
+ * wall, as tvOS's does.
+ */
+@Composable
+private fun PlayerClock(
+    alpha: () -> Float,
+    modifier: Modifier = Modifier,
+) {
+    val time by LocalClock.current.timeString
+    BasicText(
+        text = time,
+        style = GlassType.Callout.semibold.copy(fontFeatureSettings = "tnum", shadow = ClockShadow),
+        color = { Color.White.copy(alpha = 0.85f) },
+        maxLines = 1,
+        modifier =
+            modifier.graphicsLayer {
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+                this.alpha = alpha()
+            },
+    )
+}
+
+/** How long the controls take to fade away. */
+private const val HIDE_MS = 300
+
+/** Wide and faint: reads as a darker patch around the figures, not as an outline. */
+private val ClockShadow = Shadow(Color.Black.copy(alpha = 0.8f), Offset(0f, 1f), 10f)
+
+/** The dimming covers the bottom 58 % of the screen; the picture above it is left alone. */
+private const val SCRIM_HEIGHT = 0.58f
+
+/** The scrub preview grows from, and shrinks back to, the middle of its bottom edge. */
+private val PREVIEW_ORIGIN = TransformOrigin(0.5f, 1f)
+
+/** Trickplay sheets stay this long after the controls go, in case they come straight back. */
+private const val TRICKPLAY_KEEP_MS = 1_000L
+
+/** About when the controls' staged entry has finished. */
+private const val ROW_STILLS_DELAY_MS = 900L
+
+/**
  * The view state of the overlay
  */
 enum class OverlayViewState {
     HIDDEN,
     CONTROLLER,
+
+    /** What is playing, with its synopsis; between the controls and the chapters. */
+    INFO,
     CHAPTERS,
     QUEUE,
 }

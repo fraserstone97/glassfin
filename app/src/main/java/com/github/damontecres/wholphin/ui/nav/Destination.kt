@@ -56,6 +56,10 @@ sealed class Destination(
     @Serializable
     data class Search(
         val query: String = "",
+        /** Start listening on arrival (the remote's mic button). */
+        val listen: Boolean = false,
+        /** When the mic was pressed: each press is a new page, so it listens again on Search. */
+        val listenAt: Long = 0L,
     ) : Destination()
 
     data object UserAppPreferences : Destination(true)

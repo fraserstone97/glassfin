@@ -22,6 +22,7 @@ private fun getRecommendedRows(parentId: UUID) =
     listOf(
         RecommendedRow(
             title = R.string.continue_watching,
+            landscape = true,
             handler = GetResumeItemsRequestHandler,
             request =
                 GetResumeItemsRequest(

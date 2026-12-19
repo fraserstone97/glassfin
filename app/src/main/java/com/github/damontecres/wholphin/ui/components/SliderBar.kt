@@ -12,9 +12,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -26,9 +30,17 @@ import androidx.tv.material3.MaterialTheme
 import com.github.damontecres.wholphin.preferences.AppThemeColors
 import com.github.damontecres.wholphin.ui.handleDPadKeyEvents
 import com.github.damontecres.wholphin.ui.theme.LocalTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * A TV capable control for choosing a value
+ *
+ * The knob moves at once on each press. [onChange] gets the new value straight away, or, with a
+ * [commitDelayMs], once the presses have paused that long or the slider loses focus, so holding a
+ * direction saves once rather than at every step. [onLiveChange] follows the knob as it moves.
  */
 @Composable
 fun SliderBar(
@@ -41,35 +53,60 @@ fun SliderBar(
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     interval: Int = 1,
     colors: SliderColors = SliderColors.default(),
+    commitDelayMs: Long = 0,
+    onLiveChange: (Long) -> Unit = {},
 ) {
     val isFocused by interactionSource.collectIsFocusedAsState()
     val animatedIndicatorHeight by animateDpAsState(
         targetValue = 6.dp.times((if (isFocused) 2f else 1f)),
     )
-    var currentValue by remember(value) { mutableLongStateOf(value) }
+    // The knob's own value. While focused it only changes with presses, so a save landing late
+    // can't pull the knob back to an older value mid-adjustment.
+    var currentValue by remember { mutableLongStateOf(value) }
+    val currentOnChange by rememberUpdatedState(onChange)
+    val currentOnLiveChange by rememberUpdatedState(onLiveChange)
+    val scope = rememberCoroutineScope()
+    val commit = remember(commitDelayMs) { SliderCommit(scope, commitDelayMs) { currentOnChange(it) } }
+    LaunchedEffect(value, isFocused) {
+        if (!isFocused) {
+            // Losing focus hands on any waiting value. Until [value] comes back with what was
+            // last handed on, the knob stays where it is rather than flicking back.
+            val sent = commit.flush()
+            if (sent == null || sent == value) {
+                currentValue = value
+                currentOnLiveChange(value)
+            }
+        }
+    }
+    // A slider removed while focused (the page closing) still hands on its last value
+    DisposableEffect(commit) { onDispose { commit.flush() } }
     val percent = (currentValue - min).toFloat() / (max - min)
+
+    fun moveTo(newValue: Long) {
+        currentValue = newValue
+        currentOnLiveChange(newValue)
+        commit.step(newValue)
+    }
 
     val handleSeekEventModifier =
         Modifier.handleDPadKeyEvents(
             triggerOnAction = KeyEvent.ACTION_DOWN,
             onCenter = {
-                onChange(currentValue)
+                commit.now(currentValue)
             },
             onLeft = {
                 if (enableWrapAround && currentValue <= min) {
-                    currentValue = max
+                    moveTo(max)
                 } else {
-                    currentValue = (currentValue - interval).coerceAtLeast(min)
+                    moveTo((currentValue - interval).coerceAtLeast(min))
                 }
-                onChange(currentValue)
             },
             onRight = {
                 if (enableWrapAround && currentValue >= max) {
-                    currentValue = min
+                    moveTo(min)
                 } else {
-                    currentValue = (currentValue + interval).coerceAtMost(max)
+                    moveTo((currentValue + interval).coerceAtMost(max))
                 }
-                onChange(currentValue)
             },
         )
 
@@ -113,6 +150,66 @@ fun SliderBar(
                 )
             },
         )
+    }
+}
+
+/**
+ * Hands a slider's values on to [onCommit]: at once when [delayMs] is 0, otherwise after [delayMs]
+ * without another [step], or straight away on [now] or [flush].
+ */
+internal class SliderCommit(
+    private val scope: CoroutineScope,
+    private val delayMs: Long,
+    private val onCommit: (Long) -> Unit,
+) {
+    private var waiting: Long? = null
+    private var timer: Job? = null
+    private var sent: Long? = null
+
+    /** A new value from a press. */
+    fun step(value: Long) {
+        if (delayMs <= 0) {
+            send(value)
+            return
+        }
+        waiting = value
+        timer?.cancel()
+        timer =
+            scope.launch {
+                delay(delayMs)
+                timer = null
+                sendWaiting()
+            }
+    }
+
+    /** Hands [value] on now, replacing any value still waiting. */
+    fun now(value: Long) {
+        timer?.cancel()
+        timer = null
+        waiting = null
+        send(value)
+    }
+
+    /**
+     * Hands on any waiting value now. Returns the last value handed on since the previous
+     * flush, or null if there was none.
+     */
+    fun flush(): Long? {
+        timer?.cancel()
+        timer = null
+        sendWaiting()
+        return sent.also { sent = null }
+    }
+
+    private fun sendWaiting() {
+        val value = waiting ?: return
+        waiting = null
+        send(value)
+    }
+
+    private fun send(value: Long) {
+        sent = value
+        onCommit(value)
     }
 }
 

@@ -1,6 +1,12 @@
 package com.github.damontecres.wholphin.ui.playback.overlay
 
+import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.size.Scale
+import com.github.damontecres.wholphin.services.ImageUrlService
+import kotlin.math.roundToInt
 import com.github.damontecres.wholphin.ui.glass.KeepInViewSpec
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -71,27 +77,7 @@ fun ChapterRowOverlay(
     val chapterInteractionSources =
         remember(chapters.size) { List(chapters.size) { MutableInteractionSource() } }
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
-    val chapterIndex =
-        remember {
-            val position = player.currentPosition.milliseconds
-            val index =
-                chapters
-                    .indexOfFirst { it.position > position }
-                    .minus(1)
-                    .let {
-                        if (it < 0) {
-                            // Didn't find a chapter, so it's either the first or last
-                            if (position < chapters.first().position) {
-                                0
-                            } else {
-                                chapters.lastIndex
-                            }
-                        } else {
-                            it
-                        }
-                    }.coerceIn(0, chapters.lastIndex)
-            index
-        }
+    val chapterIndex = remember { currentChapterIndex(chapters, player.currentPosition) }
     val listState = rememberLazyListState(chapterIndex)
     val focusRequester = remember { FocusRequester() }
     val hiddenFocusRequester = remember { FocusRequester() }
@@ -103,7 +89,7 @@ fun ChapterRowOverlay(
     // the player's 80 px margins; the still for the chapter now playing is focused first.
     val imageUrlService = LocalImageUrlService.current
     val density = LocalDensity.current.density
-    val shape = LockupShape.LandscapeSmall
+    val shape = ROW_STILL_SHAPE
     val currentIndex = chapterIndex
     Column(modifier = modifier) {
         HiddenFocusBox(hiddenFocusRequester) {
@@ -135,17 +121,7 @@ fun ChapterRowOverlay(
                     },
         ) {
             itemsIndexed(chapters) { index, chapter ->
-                val url =
-                    remember(chapter) {
-                        imageUrlService.getItemImageUrl(
-                            itemId = chapter.itemId,
-                            imageType = ImageType.CHAPTER,
-                            tag = chapter.tag,
-                            imageIndex = chapter.index,
-                            fillWidth = (shape.w * 1.15f * density / 2f).toInt(),
-                            fillHeight = (shape.h * 1.15f * density / 2f).toInt(),
-                        )
-                    }
+                val url = remember(chapter) { chapterStillUrl(imageUrlService, chapter, density) }
                 Column(modifier = Modifier.width(shape.w.ap)) {
                     Lockup(
                         shape = shape,
@@ -212,4 +188,79 @@ fun ChapterRowOverlay(
         }
         Spacer(Modifier.height(14.ap))
     }
+}
+
+/** The chapter now playing at [positionMs] (the first or last when outside them all). */
+internal fun currentChapterIndex(
+    chapters: List<Chapter>,
+    positionMs: Long,
+): Int {
+    if (chapters.isEmpty()) return 0
+    val position = positionMs.milliseconds
+    val index = chapters.indexOfFirst { it.position > position } - 1
+    return if (index < 0) {
+        // Didn't find a chapter, so it's either the first or last
+        if (position < chapters.first().position) 0 else chapters.lastIndex
+    } else {
+        index
+    }.coerceIn(0, chapters.lastIndex)
+}
+
+/** The stills in the chapter and Up Next rows. */
+internal val ROW_STILL_SHAPE = LockupShape.LandscapeSmall
+
+/** The still for [chapter], sized for the chapter row. */
+internal fun chapterStillUrl(
+    imageUrlService: ImageUrlService,
+    chapter: Chapter,
+    density: Float,
+): String? =
+    imageUrlService.getItemImageUrl(
+        itemId = chapter.itemId,
+        imageType = ImageType.CHAPTER,
+        tag = chapter.tag,
+        imageIndex = chapter.index,
+        fillWidth = (ROW_STILL_SHAPE.w * 1.15f * density / 2f).toInt(),
+        fillHeight = (ROW_STILL_SHAPE.h * 1.15f * density / 2f).toInt(),
+    )
+
+/**
+ * Loads the stills the chapter row opens on (around the chapter now playing) into memory at the
+ * size the row draws them, so they are there as the row slides in and appear without a fade.
+ */
+internal fun prefetchChapterStills(
+    context: Context,
+    imageUrlService: ImageUrlService,
+    density: Float,
+    chapters: List<Chapter>,
+    positionMs: Long,
+) {
+    if (chapters.isEmpty()) return
+    val current = currentChapterIndex(chapters, positionMs)
+    val from = (current - 1).coerceAtLeast(0)
+    val to = (current + ROW_PREFETCH_AHEAD).coerceAtMost(chapters.lastIndex)
+    for (i in from..to) {
+        chapterStillUrl(imageUrlService, chapters[i], density)?.let { prefetchRowStill(context, it, density) }
+    }
+}
+
+/** Stills to load past the first one a row opens on: about a screen's width. */
+internal const val ROW_PREFETCH_AHEAD = 6
+
+/** One row still into memory, at the px size its lockup lays out at, filled as the lockup crops. */
+internal fun prefetchRowStill(
+    context: Context,
+    url: String,
+    density: Float,
+) {
+    val w = (ROW_STILL_SHAPE.w * density / 2f).roundToInt()
+    val h = (ROW_STILL_SHAPE.h * density / 2f).roundToInt()
+    context.imageLoader.enqueue(
+        ImageRequest
+            .Builder(context)
+            .data(url)
+            .size(w, h)
+            .scale(Scale.FILL)
+            .build(),
+    )
 }

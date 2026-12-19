@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 /**
@@ -153,26 +154,53 @@ object GlassFrost {
     /** The page as it was when a panel opened, at full size, and its frost. */
     class PageCopy(
         val frost: Frost,
-        /** On the GPU, the window's size. */
-        val page: androidx.compose.ui.graphics.ImageBitmap,
+        /** On the GPU, the window's size; null if it couldn't be put there (the panel then draws the live page). */
+        val page: androidx.compose.ui.graphics.ImageBitmap?,
     )
 
     /**
-     * Like [capture], and keeps the full-size copy too, for a panel that stands in front of a page
-     * that holds still while it's open: drawing that one picture in place of the page saves the
-     * TV's GPU redrawing every shelf under the panel each frame.
+     * One window-size bitmap for [copyWindow] to copy into, kept for the next copy so a panel that
+     * opens again on the same page doesn't need a fresh 8 MB each time. Whoever holds it keeps it
+     * only while its page is on screen, so it's let go with the page (it isn't held during
+     * playback). Safe to share between copies in flight: one that finds it in use makes its own.
      */
-    suspend fun capturePage(
+    class WindowBuffer {
+        private val spare = AtomicReference<Bitmap?>(null)
+
+        internal fun take(
+            w: Int,
+            h: Int,
+        ): Bitmap {
+            val b = spare.getAndSet(null)
+            if (b != null && !b.isRecycled && b.width == w && b.height == h) return b
+            b?.recycle()
+            return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        }
+
+        /** Takes [bitmap] back for the next copy, once nothing reads it any more. */
+        fun give(bitmap: Bitmap) {
+            if (bitmap.isRecycled) return
+            spare.getAndSet(bitmap)?.takeIf { it !== bitmap }?.recycle()
+        }
+    }
+
+    /**
+     * Copies [activity]'s whole window as it is now, or null when the copy isn't possible (over
+     * video, or the copy failed). Only the copy: it takes about a frame, so a panel can copy the
+     * page first and start moving after, and the readback never lands on one of its animation
+     * frames. Hand the result to [process], then back to [buffer] once that's done.
+     */
+    suspend fun copyWindow(
         activity: Activity?,
-        exclude: RectF? = null,
-    ): PageCopy? {
+        buffer: WindowBuffer? = null,
+    ): Bitmap? {
         val window = activity?.window ?: return null
         val view = window.decorView
         val vw = view.width
         val vh = view.height
         if (vw <= 0 || vh <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
         if (hasVideo(view)) return null
-        val full = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+        val full = buffer?.take(vw, vh) ?: Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
         val ok =
             suspendCancellableCoroutine { cont ->
                 try {
@@ -183,13 +211,30 @@ object GlassFrost {
                 }
             }
         if (!ok) {
-            full.recycle()
+            if (buffer != null) buffer.give(full) else full.recycle()
             return null
         }
-        return withContext(Dispatchers.Default) {
+        return full
+    }
+
+    /**
+     * Turns a [copyWindow] copy into the page on the GPU and its frost, off the main thread, for a
+     * panel that stands in front of a page that holds still while it's open: drawing that one
+     * picture in place of the page saves the TV's GPU redrawing every shelf under the panel each
+     * frame. [exclude] (window px) is painted out of the frost as in [capture]. [full] isn't kept:
+     * it's free again once this returns.
+     */
+    suspend fun process(
+        full: Bitmap,
+        exclude: RectF? = null,
+    ): PageCopy =
+        withContext(Dispatchers.Default) {
+            val vw = full.width
+            val vh = full.height
+            // The window is opaque (black under everything), so the copy is marked opaque too.
+            full.setHasAlpha(false)
             val copy = Bitmap.createScaledBitmap(full, COPY_W, COPY_H, true)
-            val page = full.copy(Bitmap.Config.HARDWARE, false) ?: full
-            if (page !== full) full.recycle()
+            val page = full.copy(Bitmap.Config.HARDWARE, false)
             val px = IntArray(COPY_W * COPY_H)
             copy.getPixels(px, 0, COPY_W, 0, 0, COPY_W, COPY_H)
             copy.recycle()
@@ -198,10 +243,9 @@ object GlassFrost {
             repeat(3) { blur(small) }
             PageCopy(
                 Frost(Bitmap.createBitmap(small, W, H, Bitmap.Config.ARGB_8888), vw, vh),
-                page.asImageBitmap(),
+                page?.asImageBitmap(),
             )
         }
-    }
 
     private fun hasVideo(v: View): Boolean {
         if (!v.isShown) return false

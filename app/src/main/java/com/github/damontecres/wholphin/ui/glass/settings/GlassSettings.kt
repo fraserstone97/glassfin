@@ -1,6 +1,18 @@
 package com.github.damontecres.wholphin.ui.glass.settings
 
 import com.github.damontecres.wholphin.ui.glass.bakedShade
+import kotlin.math.roundToInt
+import com.github.damontecres.wholphin.ui.glass.ShadeCache
+import com.github.damontecres.wholphin.ui.glass.GlassDebug
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -130,23 +142,15 @@ fun GlassSettingsScaffold(
     list: @Composable (Modifier) -> Unit,
 ) {
     val pane = remember { SettingsPaneState() }
+    var pageSize by remember { mutableStateOf(IntSize.Zero) }
     CompositionLocalProvider(LocalSettingsPane provides pane) {
         Box(
             modifier
                 .fillMaxSize()
+                .onSizeChanged { pageSize = it }
                 // A soft wash, as Settings' blurred backdrop (baked: a live full-screen radial
                 // gradient costs the TV's GPU ~10 ms a frame).
-                .bakedShade("settings-wash") {
-                    drawRect(GlassColors.Background)
-                    drawRect(
-                        Brush.radialGradient(
-                            0f to Color(0xFF2A2624),
-                            1f to Color.Black,
-                            center = center,
-                            radius = size.width * (2200f / 1920f),
-                        ),
-                    )
-                },
+                .bakedShade(WASH, SettingsWash),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -174,6 +178,7 @@ fun GlassSettingsScaffold(
                     .width((SettingsLayout.LIST_W + 2 * SettingsLayout.GROW).ap)
                     .fillMaxHeight(),
             )
+            ListTopFade { pageSize }
             BasicText(
                 text = title,
                 style = GlassType.Title2.bold.copy(textAlign = TextAlign.Center),
@@ -184,6 +189,66 @@ fun GlassSettingsScaffold(
             )
         }
     }
+}
+
+private const val WASH = "settings-wash"
+
+/** The page's wash; works from its DrawScope's size, as [bakedShade] needs. */
+private val SettingsWash: DrawScope.() -> Unit = {
+    drawRect(GlassColors.Background)
+    drawRect(
+        Brush.radialGradient(
+            0f to Color(0xFF2A2624),
+            1f to Color.Black,
+            center = center,
+            radius = size.width * (2200f / 1920f),
+        ),
+    )
+}
+
+/** How far down from the list's top edge rows fade out: the space above its first row. */
+private const val TOP_FADE = SettingsLayout.FIRST_ROW
+
+/**
+ * Rows leaving the top of the list fade into the page instead of being cut off along a line, as
+ * tvOS 26's scroll edges do. A strip of the page's own baked wash (the same picture, so it
+ * matches) over the list's top edge, fading out downward on a small layer of its own: no layer
+ * over the list itself, which would be redrawn on every scrolled frame. Nothing sits under it
+ * until the list scrolls, and the focused row stays mid-list, clear of it.
+ */
+@Composable
+private fun ListTopFade(page: () -> IntSize) {
+    Spacer(
+        Modifier
+            .padding(start = (SettingsLayout.LIST_X - SettingsLayout.GROW).ap, top = SettingsLayout.LIST_TOP.ap)
+            .size((SettingsLayout.LIST_W + 2 * SettingsLayout.GROW).ap, TOP_FADE.ap)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithCache {
+                val p = page()
+                if (p.width <= 0 || p.height <= 0 || GlassDebug.skip("settingsfade")) return@drawWithCache onDrawBehind { }
+                val img = ShadeCache.get(WASH, p.width, p.height, this, SettingsWash)
+                val sx = img.width.toFloat() / p.width
+                val sy = img.height.toFloat() / p.height
+                val x = (SettingsLayout.LIST_X - SettingsLayout.GROW).ap.toPx()
+                val y = SettingsLayout.LIST_TOP.ap.toPx()
+                val srcOffset = IntOffset((x * sx).roundToInt(), (y * sy).roundToInt())
+                val srcSize = IntSize(max(1, (size.width * sx).roundToInt()), max(1, (size.height * sy).roundToInt()))
+                val dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
+                // Eased, so the text doesn't seem to stop at a line where the fade begins
+                val mask =
+                    Brush.verticalGradient(
+                        0f to Color.White,
+                        0.25f to Color.White.copy(alpha = 0.84f),
+                        0.5f to Color.White.copy(alpha = 0.5f),
+                        0.75f to Color.White.copy(alpha = 0.16f),
+                        1f to Color.Transparent,
+                    )
+                onDrawBehind {
+                    drawImage(img, srcOffset, srcSize, IntOffset.Zero, dstSize, filterQuality = FilterQuality.Low)
+                    drawRect(mask, blendMode = BlendMode.DstIn)
+                }
+            },
+    )
 }
 
 /** Settings' artwork: a light plate with a dark symbol, as Glass Home's. */
@@ -432,13 +497,20 @@ fun GlassChoicePage(
                 decorFitsSystemWindows = false,
             ),
     ) {
+        // The page draws its own way in: no scale or fade of Android's and no dim behind it (it's
+        // opaque), set before the window is first shown; it leaves with a short fade.
+        com.github.damontecres.wholphin.ui.glass.rememberGlassDialogWindow(
+            dim = 0f,
+            fill = true,
+            exitAnim = com.github.damontecres.wholphin.R.style.GlassDialogWindowAnim,
+        )
         GlassSettingsScaffold(title = title) { listModifier ->
-            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-            val first = remember { androidx.compose.ui.focus.FocusRequester() }
             val initial = remember { (0 until count).firstOrNull { isSelected(it) } ?: 0 }
+            // Starts a few rows above the chosen option, so the rows it shows are built first.
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState((initial - 3).coerceAtLeast(0))
+            val first = remember { androidx.compose.ui.focus.FocusRequester() }
             var shown by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
-                listState.scrollToItem((initial - 3).coerceAtLeast(0))
                 shown = true
                 androidx.compose.runtime.withFrameNanos { }
                 runCatching { first.requestFocus() }
@@ -453,6 +525,9 @@ fun GlassChoicePage(
                     listModifier.graphicsLayer {
                         this.alpha = alpha
                         translationX = shift * density / 2f
+                        // Rows don't overlap one another, so each fades on its own rather than
+                        // through an offscreen copy of the list.
+                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                     },
             ) {
                 items(count) { i ->

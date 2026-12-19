@@ -121,6 +121,9 @@ class LatestNextUpSchedulerService
                     BackoffPolicy.EXPONENTIAL,
                     15.minutes.toJavaDuration(),
                 ).setConstraints(constraints)
+                    // Not while the app is starting: Home doesn't need it (Next Up already brings
+                    // back a removed show that was played since)
+                    .setInitialDelay(15.minutes.toJavaDuration())
                     .setInputData(
                         workDataOf(
                             LatestNextUpWorker.PARAM_USER_ID to userId.toString(),
@@ -129,9 +132,10 @@ class LatestNextUpSchedulerService
                     )
             Timber.i("Scheduling periodic LatestNextUpWorker")
 
+            // Keeps the existing schedule, so it doesn't run again at every start
             workManager.enqueueUniquePeriodicWork(
                 uniqueWorkName = LatestNextUpWorker.WORK_NAME,
-                existingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.REPLACE,
+                existingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.UPDATE,
                 request = periodicWorkRequestBuilder.build(),
             )
         }

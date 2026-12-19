@@ -7,8 +7,11 @@ import com.github.damontecres.wholphin.data.model.ServerUserConfig
 import com.github.damontecres.wholphin.services.hilt.IoDispatcher
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -101,14 +104,26 @@ class ServerRepository
                 }
                 Timber.v("Changing user to ${user.name} on ${server.url}")
                 apiClient.update(baseUrl = server.url, accessToken = user.accessToken)
-                val userDto by apiClient.userApi.getCurrentUser()
-                val updatedServer =
-                    try {
-                        val sysInfo by apiClient.systemApi.getPublicSystemInfo()
-                        server.copy(name = sysInfo.serverName, version = sysInfo.version)
-                    } catch (ex: Exception) {
-                        Timber.w(ex, "Exception fetching public system info")
-                        server
+                // The user and the server's details are asked for at the same time
+                val (userDto, updatedServer) =
+                    coroutineScope {
+                        val sysInfo =
+                            async {
+                                try {
+                                    apiClient.systemApi.getPublicSystemInfo().content
+                                } catch (ex: CancellationException) {
+                                    throw ex
+                                } catch (ex: Exception) {
+                                    Timber.w(ex, "Exception fetching public system info")
+                                    null
+                                }
+                            }
+                        val userDto by apiClient.userApi.getCurrentUser()
+                        val updatedServer =
+                            sysInfo.await()?.let {
+                                server.copy(name = it.serverName, version = it.version)
+                            } ?: server
+                        userDto to updatedServer
                     }
                 var updatedUser =
                     user.copy(

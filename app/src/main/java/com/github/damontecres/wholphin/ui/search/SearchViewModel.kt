@@ -43,6 +43,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -52,6 +53,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.artistsApi
 import org.jellyfin.sdk.api.client.extensions.itemsApi
@@ -97,6 +99,9 @@ class SearchViewModel
 
         private var currentQuery: String? = null
         private var combinedMode = false
+
+        /** The running search: every request for the current words, cancelled by the next search. */
+        private var searchJob: Job? = null
 
         private val _programDialogState = MutableStateFlow(ProgramDialogState())
         val programDialogState: StateFlow<ProgramDialogState> = _programDialogState
@@ -198,26 +203,35 @@ class SearchViewModel
             }
             currentQuery = query
             combinedMode = combined
+            // Requests for older words stop here, so they no longer hold up the new ones.
+            searchJob?.cancel()
+            searchJob = null
             if (query.isNotNullOrBlank()) {
+                val types = state.value.includedSearchableTypes
+                // Each search fills its own map. A reply that still arrives for older words lands
+                // in a map that is no longer shown, so it can never replace newer results.
+                val results =
+                    SnapshotStateMap<BaseItemKind, SearchResult>().apply {
+                        types.forEach { put(it, SearchResult.Searching) }
+                    }
                 _state.update {
                     it.copy(
-                        results =
-                            SnapshotStateMap<BaseItemKind, SearchResult>().apply {
-                                it.includedSearchableTypes.forEach {
-                                    put(it, SearchResult.Searching)
-                                }
-                            },
+                        results = results,
                         combinedResults = SearchResult.Searching,
                     )
                 }
-                if (combined) {
-                    searchCombined(query)
-                } else {
-                    state.value.includedSearchableTypes.forEach { type ->
-                        searchType(query, type)
+                searchJob =
+                    viewModelScope.launchIO {
+                        // One request per kind, side by side; one failing leaves the others running.
+                        supervisorScope {
+                            if (combined) {
+                                launch { searchCombined(query, results) }
+                            } else {
+                                types.forEach { type -> launch { searchType(query, type, results) } }
+                            }
+                            launch { searchSeerr(query, results) }
+                        }
                     }
-                }
-                searchSeerr(query)
             } else {
                 _state.update {
                     it.copy(
@@ -233,104 +247,114 @@ class SearchViewModel
             }
         }
 
-        private fun searchType(
+        private suspend fun searchType(
             query: String,
             type: BaseItemKind,
+            results: SnapshotStateMap<BaseItemKind, SearchResult>,
         ) {
-            viewModelScope.launchIO {
-                try {
-                    val items: List<BaseItem> =
-                        when (type) {
-                            BaseItemKind.LIVE_TV_PROGRAM -> {
-                                val request =
-                                    GetItemsRequest(
-                                        searchTerm = query,
-                                        recursive = true,
-                                        includeItemTypes = listOf(type),
-                                        fields = ProgramItemFields,
-                                        limit = SEARCH_LIMIT,
-                                        enableTotalRecordCount = false,
-                                    )
-                                api.itemsApi.getItems(request).toBaseItems(api, false)
-                            }
-
-                            BaseItemKind.MUSIC_ARTIST -> {
-                                api.artistsApi
-                                    .getArtists(
-                                        searchTerm = query,
-                                        fields = SlimItemFields,
-                                        limit = SEARCH_LIMIT,
-                                        enableTotalRecordCount = false,
-                                    ).toBaseItems(api, false)
-                            }
-
-                            BaseItemKind.PERSON -> {
-                                api.personsApi
-                                    .getPersons(
-                                        searchTerm = query,
-                                        fields = SlimItemFields,
-                                        limit = SEARCH_LIMIT,
-                                    ).toBaseItems(api, false)
-                            }
-
-                            else -> {
-                                val request =
-                                    GetItemsRequest(
-                                        searchTerm = query,
-                                        recursive = true,
-                                        includeItemTypes = listOf(type),
-                                        // Glassfin: genres for Top Results' "TV Show · Crime".
-                                        fields = SlimItemFields + ItemFields.GENRES,
-                                        limit = SEARCH_LIMIT,
-                                        enableTotalRecordCount = false,
-                                    )
-                                api.itemsApi.getItems(request).toBaseItems(api, false)
-                            }
+            try {
+                val items: List<BaseItem> =
+                    when (type) {
+                        BaseItemKind.LIVE_TV_PROGRAM -> {
+                            val request =
+                                GetItemsRequest(
+                                    searchTerm = query,
+                                    recursive = true,
+                                    includeItemTypes = listOf(type),
+                                    fields = ProgramItemFields,
+                                    limit = SEARCH_LIMIT,
+                                    enableTotalRecordCount = false,
+                                )
+                            api.itemsApi.getItems(request).toBaseItems(api, false)
                         }
-                    val sorted =
-                        items.sortedWith(
-                            compareBy<BaseItem> { SearchRelevance.score(it, query) },
-                        )
-                    Timber.v("Search finished for %s, %s results", type, sorted.size)
-                    _state.value.results[type] = SearchResult.Success(sorted)
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    Timber.e(ex, "Exception searching for $type")
-                    _state.value.results[type] = SearchResult.Error(ex)
-                }
+
+                        BaseItemKind.MUSIC_ARTIST -> {
+                            api.artistsApi
+                                .getArtists(
+                                    searchTerm = query,
+                                    fields = SlimItemFields,
+                                    limit = SEARCH_LIMIT,
+                                    enableTotalRecordCount = false,
+                                ).toBaseItems(api, false)
+                        }
+
+                        BaseItemKind.PERSON -> {
+                            api.personsApi
+                                .getPersons(
+                                    searchTerm = query,
+                                    fields = SlimItemFields,
+                                    limit = SEARCH_LIMIT,
+                                ).toBaseItems(api, false)
+                        }
+
+                        else -> {
+                            val request =
+                                GetItemsRequest(
+                                    searchTerm = query,
+                                    recursive = true,
+                                    includeItemTypes = listOf(type),
+                                    // Glassfin: genres for Top Results' "TV Show · Crime".
+                                    fields = SlimItemFields + ItemFields.GENRES,
+                                    limit = SEARCH_LIMIT,
+                                    enableTotalRecordCount = false,
+                                )
+                            api.itemsApi.getItems(request).toBaseItems(api, false)
+                        }
+                    }
+                val sorted =
+                    items.sortedWith(
+                        compareBy<BaseItem> { SearchRelevance.score(it, query) },
+                    )
+                Timber.v("Search finished for %s, %s results", type, sorted.size)
+                results[type] = SearchResult.Success(sorted)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.e(ex, "Exception searching for $type")
+                results[type] = SearchResult.Error(ex)
             }
         }
 
-        private fun searchCombined(query: String) {
-            viewModelScope.launch(ExceptionHandler() + WholphinDispatchers.IO) {
-                try {
-                    Timber.v("Starting searchCombined")
-                    val request =
-                        GetItemsRequest(
-                            searchTerm = query,
-                            recursive = true,
-                            includeItemTypes = state.value.includedSearchableTypes,
-                            fields = SlimItemFields,
-                            limit = SEARCH_LIMIT,
-                        )
+        private suspend fun searchCombined(
+            query: String,
+            results: SnapshotStateMap<BaseItemKind, SearchResult>,
+        ) {
+            try {
+                Timber.v("Starting searchCombined")
+                val request =
+                    GetItemsRequest(
+                        searchTerm = query,
+                        recursive = true,
+                        includeItemTypes = state.value.includedSearchableTypes,
+                        fields = SlimItemFields,
+                        limit = SEARCH_LIMIT,
+                    )
 
-                    val result = api.itemsApi.getItems(request).content
-                    val items =
-                        result.items.map {
-                            BaseItem(it, false)
-                        }
-                    val sorted =
-                        items.sortedWith(
-                            compareBy<BaseItem> { SearchRelevance.score(it, query) },
-                        )
-                    Timber.v("searchCombined complete %s results", sorted.size)
-                    _state.update { it.copy(combinedResults = SearchResult.Success(sorted)) }
-                } catch (ex: Exception) {
-                    Timber.e(ex, "Exception in combined search")
-                    _state.update { it.copy(combinedResults = SearchResult.Error(ex)) }
-                }
+                val result = api.itemsApi.getItems(request).content
+                val items =
+                    result.items.map {
+                        BaseItem(it, false)
+                    }
+                val sorted =
+                    items.sortedWith(
+                        compareBy<BaseItem> { SearchRelevance.score(it, query) },
+                    )
+                Timber.v("searchCombined complete %s results", sorted.size)
+                updateIfCurrent(results) { it.copy(combinedResults = SearchResult.Success(sorted)) }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Timber.e(ex, "Exception in combined search")
+                updateIfCurrent(results) { it.copy(combinedResults = SearchResult.Error(ex)) }
             }
+        }
+
+        /** Applies [change] only while [results] is still the map on show (the newest search's). */
+        private inline fun updateIfCurrent(
+            results: SnapshotStateMap<BaseItemKind, SearchResult>,
+            change: (SearchState) -> SearchState,
+        ) {
+            _state.update { if (it.results === results) change(it) else it }
         }
 
         fun setCombinedResults(enabled: Boolean) {
@@ -353,17 +377,18 @@ class SearchViewModel
             }
         }
 
-        private fun searchSeerr(query: String) {
-            viewModelScope.launchIO {
-                if (seerrActive.first() && state.value.discoverEnabled) {
-                    _state.update { it.copy(seerrResults = SearchResult.Searching) }
-                    val results =
-                        seerrService
-                            .search(query)
-                            .map { seerrService.createDiscoverItem(it) }
-                            .filter { it.type == SeerrItemType.MOVIE || it.type == SeerrItemType.TV }
-                    _state.update { it.copy(seerrResults = SearchResult.SuccessSeerr(results)) }
-                }
+        private suspend fun searchSeerr(
+            query: String,
+            results: SnapshotStateMap<BaseItemKind, SearchResult>,
+        ) {
+            if (seerrActive.first() && state.value.discoverEnabled) {
+                updateIfCurrent(results) { it.copy(seerrResults = SearchResult.Searching) }
+                val found =
+                    seerrService
+                        .search(query)
+                        .map { seerrService.createDiscoverItem(it) }
+                        .filter { it.type == SeerrItemType.MOVIE || it.type == SeerrItemType.TV }
+                updateIfCurrent(results) { it.copy(seerrResults = SearchResult.SuccessSeerr(found)) }
             }
         }
 
@@ -568,7 +593,8 @@ class SearchViewModel
                     }
                     if (newIncludeDiscover) {
                         currentQuery?.takeIf { it.isNotNullOrBlank() }?.let { query ->
-                            searchSeerr(query)
+                            val results = state.value.results
+                            viewModelScope.launchIO { searchSeerr(query, results) }
                         }
                     }
                 } catch (ex: CancellationException) {

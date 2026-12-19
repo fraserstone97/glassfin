@@ -33,6 +33,8 @@ import com.github.damontecres.wholphin.util.GetStudiosRequestHandler
 import com.github.damontecres.wholphin.util.HomeRowLoadingState
 import com.github.damontecres.wholphin.util.HomeRowLoadingState.Success
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.decodeFromStream
@@ -78,6 +80,18 @@ class HomeDataService
         private val imageUrlService: ImageUrlService,
         private val suggestionService: SuggestionService,
     ) {
+        private val _homeRowsReady = MutableStateFlow(false)
+
+        /**
+         * True once Home's rows have finished loading, false while they are being fetched. The
+         * hero waits for it before sending its own lower-priority requests.
+         */
+        val homeRowsReady: StateFlow<Boolean> = _homeRowsReady
+
+        fun setHomeRowsReady(ready: Boolean) {
+            _homeRowsReady.value = ready
+        }
+
         /**
          * Fetch the data from the server for a given [HomeRowConfig]
          */
@@ -131,23 +145,14 @@ class HomeDataService
                 }
 
                 is HomeRowConfig.ContinueWatchingCombined -> {
-                    val resume =
-                        latestNextUpService.getResume(
-                            userDto.id,
-                            limit,
-                            true,
-                            row.viewOptions.useSeries,
-                        )
-                    val nextUp =
-                        latestNextUpService.getNextUp(
+                    val combined =
+                        latestNextUpService.getCombined(
                             userDto.id,
                             limit,
                             prefs.enableRewatchingNextUp,
-                            false,
                             prefs.maxDaysNextUp,
                             row.viewOptions.useSeries,
                         )
-                    val combined = latestNextUpService.buildCombined(resume, nextUp)
 
                     Success(
                         title = ResStringProvider(R.string.continue_watching),

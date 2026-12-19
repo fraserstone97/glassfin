@@ -32,10 +32,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,7 +50,7 @@ import com.github.damontecres.wholphin.ui.playback.ControllerViewState
 import com.github.damontecres.wholphin.ui.playback.calculateSeekAccelerationMultiplier
 import com.github.damontecres.wholphin.ui.playback.isDpadLeft
 import com.github.damontecres.wholphin.ui.playback.isDpadRight
-import kotlinx.coroutines.FlowPreview
+import com.github.damontecres.wholphin.ui.playback.isEnterKey
 import timber.log.Timber
 import kotlin.time.Duration
 
@@ -132,9 +132,26 @@ fun StaticSeekBarImpl(
 }
 
 /**
- * A seek (or scrubber) bar which seeks forward or back a fixed amount of time per move
+ * How the scrub bar reaches the rest of the player. [commit] applies a waiting scrub at once
+ * (resuming playback when asked), [isSeekPending] says a scrub is still waiting to be applied,
+ * and [onHead] gets the position the bar shows (the scrub head, else playback) while focused.
  */
-@OptIn(FlowPreview::class)
+@Stable
+class ScrubHooks(
+    val commit: (resume: Boolean) -> Unit = {},
+    val isSeekPending: () -> Boolean = { false },
+    val onHead: (Long) -> Unit = {},
+) {
+    companion object {
+        val None = ScrubHooks()
+    }
+}
+
+/**
+ * A seek (or scrubber) bar which seeks forward or back a fixed amount of time per move. It holds
+ * no scrub state of its own: [progress] is where the knob is drawn and [headMs] gives the position
+ * the next move starts from.
+ */
 @Composable
 fun IntervalSeekBarImpl(
     progress: Float,
@@ -147,38 +164,33 @@ fun IntervalSeekBarImpl(
     modifier: Modifier = Modifier,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     enabled: Boolean = true,
+    headMs: () -> Long = { (progress.toDouble() * durationMs).toLong() },
+    /** Playback's own position, marked on the track while scrubbing elsewhere; none when below 0. */
+    liveProgress: Float = -1f,
+    /** A click on the bar; null leaves Select to the rest of the screen. */
+    onSelect: (() -> Unit)? = null,
 ) {
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    var hasSeeked by remember { mutableStateOf(false) }
-    var seekPositionMs by remember { mutableLongStateOf((progress * durationMs).toLong()) }
-//    val progressToUse by remember { derivedStateOf { if (isFocused && hasSeeked) seekPositionMs else (progress * durationMs).toLong() } }
-    val progressToUse =
-        if (isFocused && hasSeeked) seekPositionMs else (progress * durationMs).toLong()
-
-    LaunchedEffect(isFocused) {
-        if (!isFocused) hasSeeked = false
-    }
-
     SeekBarDisplay(
         enabled = enabled,
-        progress = (progressToUse.toDouble() / durationMs).toFloat(),
+        progress = progress,
         bufferedProgress = bufferedProgress,
         durationMs = durationMs,
+        liveProgress = liveProgress,
         onLeft = { multiplier ->
             controllerViewState.pulseControls()
-            seekPositionMs =
-                (progressToUse - seekBack.inWholeMilliseconds * multiplier).coerceAtLeast(0L)
-            hasSeeked = true
-            onSeek(seekPositionMs)
+            onSeek((headMs() - seekBack.inWholeMilliseconds * multiplier).coerceAtLeast(0L))
         },
         onRight = { multiplier ->
             controllerViewState.pulseControls()
-            seekPositionMs =
-                (progressToUse + seekForward.inWholeMilliseconds * multiplier)
-                    .coerceAtMost(durationMs)
-            hasSeeked = true
-            onSeek(seekPositionMs)
+            onSeek((headMs() + seekForward.inWholeMilliseconds * multiplier).coerceAtMost(durationMs))
         },
+        onSelect =
+            onSelect?.let {
+                {
+                    controllerViewState.pulseControls()
+                    it()
+                }
+            },
         interactionSource = interactionSource,
         modifier = modifier,
     )
@@ -200,11 +212,10 @@ private fun SeekBarDisplay(
     interactionSource: MutableInteractionSource,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    liveProgress: Float = -1f,
+    onSelect: (() -> Unit)? = null,
 ) {
-
     val isFocused by interactionSource.collectIsFocusedAsState()
-    var leftHandledByRepeat by remember { mutableStateOf(false) }
-    var rightHandledByRepeat by remember { mutableStateOf(false) }
     // Glassfin: tvOS's 14 px capsule track, a touch thicker with a playhead when focused. The box
     // keeps one height so the times under it never move.
     val thickness by animateFloatAsState(if (isFocused) 1f else 0f, tween(200), label = "bar")
@@ -216,69 +227,36 @@ private fun SeekBarDisplay(
                     .fillMaxWidth()
                     .height(20.ap)
                     .onPreviewKeyEvent { event ->
-                        if (!isDpadLeft(event) && !isDpadRight(event)) {
+                        if (isEnterKey(event)) {
+                            if (onSelect == null) return@onPreviewKeyEvent false
+                            // A click acts on release, like the player's buttons
+                            if (event.type == KeyEventType.KeyUp) onSelect()
+                            return@onPreviewKeyEvent true
+                        }
+                        val left = isDpadLeft(event)
+                        if (!left && !isDpadRight(event)) {
                             Timber.v("Ignoring %s", event)
                             return@onPreviewKeyEvent false
                         }
-                        if (isDpadLeft(event)) {
-                            when (event.type) {
-                                KeyEventType.KeyDown -> {
-                                    val repeatCount = event.nativeKeyEvent.repeatCount
-                                    if (repeatCount > 0) {
-                                        leftHandledByRepeat = true
-                                        onLeft.invoke(
-                                            calculateSeekAccelerationMultiplier(
-                                                repeatCount = repeatCount,
-                                                durationMs = durationMs,
-                                            ),
-                                        )
-                                    } else {
-                                        leftHandledByRepeat = false
-                                    }
-                                }
-
-                                KeyEventType.KeyUp -> {
-                                    if (!leftHandledByRepeat) {
-                                        onLeft.invoke(1)
-                                    }
-                                    leftHandledByRepeat = false
-                                }
-
-                                else -> {
-                                    return@onPreviewKeyEvent false
-                                }
+                        when (event.type) {
+                            // Each press moves at once, and holding repeats it faster
+                            KeyEventType.KeyDown -> {
+                                val multiplier =
+                                    calculateSeekAccelerationMultiplier(
+                                        repeatCount = event.nativeKeyEvent.repeatCount,
+                                        durationMs = durationMs,
+                                    )
+                                if (left) onLeft(multiplier) else onRight(multiplier)
                             }
-                            return@onPreviewKeyEvent true
-                        } else {
-                            when (event.type) {
-                                KeyEventType.KeyDown -> {
-                                    val repeatCount = event.nativeKeyEvent.repeatCount
-                                    if (repeatCount > 0) {
-                                        rightHandledByRepeat = true
-                                        onRight.invoke(
-                                            calculateSeekAccelerationMultiplier(
-                                                repeatCount = repeatCount,
-                                                durationMs = durationMs,
-                                            ),
-                                        )
-                                    } else {
-                                        rightHandledByRepeat = false
-                                    }
-                                }
 
-                                KeyEventType.KeyUp -> {
-                                    if (!rightHandledByRepeat) {
-                                        onRight.invoke(1)
-                                    }
-                                    rightHandledByRepeat = false
-                                }
+                            // Already handled on the way down
+                            KeyEventType.KeyUp -> {}
 
-                                else -> {
-                                    return@onPreviewKeyEvent false
-                                }
+                            else -> {
+                                return@onPreviewKeyEvent false
                             }
-                            return@onPreviewKeyEvent true
                         }
+                        true
                     }.focusable(enabled = enabled, interactionSource = interactionSource),
             onDraw = {
                 val h = (14 + 6 * thickness).ap.toPx()
@@ -292,6 +270,15 @@ private fun SeekBarDisplay(
                 }
                 val px = w * progress.coerceIn(0f, 1f)
                 drawRoundRect(Color.White.copy(alpha = 0.92f), Offset(0f, top), Size(px.coerceAtLeast(h), h), r)
+                if (liveProgress >= 0f) {
+                    // While scrubbing, a fine tick stays where playback is, standing proud of the
+                    // track so it shows on the fill as well as on the empty part
+                    val tw = 2.ap.toPx()
+                    val over = 6.ap.toPx()
+                    val tx = (w * liveProgress.coerceIn(0f, 1f) - tw / 2).coerceIn(0f, w - tw)
+                    drawRect(Color.Black.copy(alpha = 0.3f), Offset(tx - tw / 2, top - over), Size(tw * 2, h + 2 * over))
+                    drawRect(Color.White, Offset(tx, top - over), Size(tw, h + 2 * over))
+                }
                 if (thickness > 0f) {
                     val knob = 13.ap.toPx() * thickness
                     val cx = px.coerceIn(knob, w - knob)

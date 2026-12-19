@@ -5,6 +5,10 @@ import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.SystemClock
 import android.view.KeyEvent
+import com.github.damontecres.wholphin.util.WholphinDispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -70,9 +74,16 @@ fun isSelectKey(keyCode: Int): Boolean =
  * lower tick on Back. Synthesised once into the cache and played through a SoundPool.
  */
 object GlassSounds {
+    @Volatile
     private var pool: SoundPool? = null
+
+    @Volatile
     private var move = 0
+
+    @Volatile
     private var select = 0
+
+    @Volatile
     private var back = 0
     private var lastMove = 0L
 
@@ -90,6 +101,17 @@ object GlassSounds {
     ) {
         enabled = on
         c.getSharedPreferences("sounds", Context.MODE_PRIVATE).edit().putBoolean("nav_sounds", on).apply()
+        if (on) initInBackground(c)
+    }
+
+    /**
+     * Builds the sound pool off the main thread (it talks to the audio service and may write the
+     * sounds to the cache), once.
+     */
+    fun initInBackground(c: Context) {
+        if (pool != null) return
+        val app = c.applicationContext
+        CoroutineScope(SupervisorJob() + WholphinDispatchers.IO).launch { init(app) }
     }
 
     @Synchronized
@@ -173,9 +195,11 @@ object GlassSounds {
         left: Float,
         right: Float,
     ) {
-        init(c)
+        if (!enabled) return
+        // Never built on the main thread: a sound asked for before the pool is ready is skipped
+        val p = pool ?: return initInBackground(c)
         val sound = id()
-        if (sound != 0 && enabled) pool?.play(sound, left, right, 1, 0, 1f)
+        if (sound != 0) p.play(sound, left, right, 1, 0, 1f)
     }
 
     /** Focus moved to something x across the screen (0 left, 1 right). */

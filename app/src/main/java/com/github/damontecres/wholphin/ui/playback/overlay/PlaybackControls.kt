@@ -23,6 +23,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.CompositingStrategy
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.github.damontecres.wholphin.ui.glass.semibold
 import com.github.damontecres.wholphin.ui.glass.contentColor
@@ -49,6 +51,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,12 +67,15 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -157,6 +163,11 @@ sealed interface PlaybackAction {
     data class EnhanceDialogue(
         val on: Boolean,
     ) : PlaybackAction
+
+    /** Glassfin: Audio Sync for this show, in ms (positive holds the picture back). */
+    data class SetAudioSync(
+        val ms: Int,
+    ) : PlaybackAction
 }
 
 /**
@@ -188,6 +199,7 @@ fun PlaybackControls(
     buttonsAlpha: () -> Float = { 1f },
     barModifier: Modifier = Modifier,
     onDownFromButtons: (() -> Unit)? = null,
+    scrubHooks: ScrubHooks = ScrubHooks.None,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -220,7 +232,12 @@ fun PlaybackControls(
             seekBack = seekBack,
             seekForward = seekForward,
             endsAt = endsAt,
-            modifier = barModifier.fillMaxWidth().graphicsLayer { alpha = barAlpha() },
+            scrubHooks = scrubHooks,
+            modifier =
+                barModifier.fillMaxWidth().graphicsLayer {
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                    alpha = barAlpha()
+                },
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -231,6 +248,9 @@ fun PlaybackControls(
                     .fillMaxWidth()
                     .graphicsLayer {
                         val p = buttonsAlpha()
+                        // Not clipped to the row while fading in: Play/Pause has focus and its
+                        // plate reaches past the row's edges
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
                         alpha = p
                         translationY = (1f - p) * 12.ap.toPx()
                     }
@@ -287,45 +307,98 @@ fun SeekBar(
     modifier: Modifier = Modifier,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     endsAt: String? = null,
+    scrubHooks: ScrubHooks = ScrubHooks.None,
 ) {
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val hooks by rememberUpdatedState(scrubHooks)
     var bufferedProgress by remember(player) { mutableFloatStateOf(player.bufferedPosition.toFloat() / player.duration) }
     var position by remember(player) { mutableLongStateOf(player.currentPosition) }
     var progress by remember(player) { mutableFloatStateOf(player.currentPosition.toFloat() / player.duration) }
+    // The scrub head: where Left and Right have moved to, shown until the seek has landed.
+    var hasSeeked by remember(player) { mutableStateOf(false) }
+    var seekPositionMs by remember(player) { mutableLongStateOf(0L) }
+
+    fun landed(livePositionMs: Long): Boolean = abs(livePositionMs - seekPositionMs) < SCRUB_LANDED_MS
+
     LaunchedEffect(player) {
+        // A seek that resumes at once can run past the landing window before it is seen, so a
+        // scrub also counts as landed a little while after nothing is left waiting.
+        var settleTicks = 0
         while (isActive) {
             bufferedProgress = player.bufferedPosition.toFloat() / player.duration
             position = player.currentPosition
             progress = player.currentPosition.toFloat() / player.duration
+            if (!hasSeeked || hooks.isSeekPending()) {
+                settleTicks = 0
+            } else if (landed(position) || ++settleTicks >= SCRUB_SETTLE_TICKS) {
+                hasSeeked = false
+                settleTicks = 0
+            }
+            if (isFocused) hooks.onHead(if (hasSeeked) seekPositionMs else position)
             delay(250L)
         }
     }
+    LaunchedEffect(isFocused) {
+        if (isFocused) {
+            hooks.onHead(player.currentPosition)
+        } else if (hasSeeked) {
+            // Leaving the bar applies a waiting scrub straight away, and the knob goes back to
+            // following playback
+            hasSeeked = false
+            hooks.commit(false)
+            // Show where it went now, not the old position until the next tick
+            position = player.currentPosition
+            progress = player.currentPosition.toFloat() / player.duration
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { hooks.commit(false) }
+    }
+    val durationMs = player.duration
+    val shownMs = if (hasSeeked) seekPositionMs else position
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         IntervalSeekBarImpl(
-            progress = progress,
+            progress = if (hasSeeked) (seekPositionMs.toDouble() / durationMs).toFloat() else progress,
             bufferedProgress = bufferedProgress,
             onSeek = {
+                seekPositionMs = it
+                hasSeeked = true
                 onSeekProgress(it)
+                hooks.onHead(it)
             },
             controllerViewState = controllerViewState,
-//            intervals = intervals,
             modifier = Modifier.fillMaxWidth(),
             interactionSource = interactionSource,
             enabled = isEnabled,
-            durationMs = player.duration,
+            durationMs = durationMs,
             seekBack = seekBack,
             seekForward = seekForward,
+            headMs = {
+                // The next move starts from the scrub head, or from playback once that seek is in
+                val live = player.currentPosition
+                if (hasSeeked && !hooks.isSeekPending() && landed(live)) hasSeeked = false
+                if (hasSeeked) seekPositionMs else live
+            },
+            liveProgress = if (hasSeeked) progress else -1f,
+            onSelect = if (scrubHooks === ScrubHooks.None) null else ({ hooks.commit(true) }),
         )
         SeekTimecodes(
-            positionMs = position,
-            durationMs = player.duration,
+            positionMs = shownMs,
+            durationMs = durationMs,
             endsAt = endsAt,
             modifier = Modifier.fillMaxWidth().padding(top = 12.ap),
         )
     }
 }
+
+/** A scrub has landed once playback is this close to where it was sent. */
+private const val SCRUB_LANDED_MS = 1500L
+
+/** Ticks (of 250 ms) after which a scrub with nothing left waiting counts as landed anyway. */
+private const val SCRUB_SETTLE_TICKS = 6
 
 @Composable
 fun SeekTimecodes(
@@ -345,7 +418,8 @@ fun SeekTimecodes(
         val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
         var elapsedW by remember { mutableIntStateOf(0) }
         var remainingW by remember { mutableIntStateOf(0) }
-        val style = GlassType.Body.semibold
+        // Tabular figures, so the times hold still as the digits change
+        val style = GlassType.Body.semibold.copy(fontFeatureSettings = "tnum")
         BoxWithConstraints(modifier) {
             val full = constraints.maxWidth
             val gap = with(LocalDensity.current) { 24.ap.roundToPx() }
@@ -367,7 +441,11 @@ fun SeekTimecodes(
                 modifier = Modifier.align(Alignment.TopEnd).onSizeChanged { remainingW = it.width },
             ) {
                 endsAt?.let {
-                    BasicText(text = it, style = GlassType.Body, color = { Color.White.copy(alpha = 0.55f) })
+                    BasicText(
+                        text = it,
+                        style = GlassType.Body.copy(fontFeatureSettings = "tnum"),
+                        color = { Color.White.copy(alpha = 0.55f) },
+                    )
                 }
                 BasicText(text = remainingText, style = style, color = { Color.White.copy(alpha = 0.85f) })
             }

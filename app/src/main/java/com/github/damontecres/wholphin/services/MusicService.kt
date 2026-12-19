@@ -2,6 +2,7 @@ package com.github.damontecres.wholphin.services
 
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
@@ -39,7 +40,6 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -85,19 +85,43 @@ class MusicService
 
         private val audioFormats by lazy { listOf(*supportedAudioCodecs) }
 
-        val player: Player by lazy {
-            val disableAudioOffload =
-                runBlocking {
-                    userPreferencesService
-                        .getCurrent()
-                        .appPreferences.experimentalPreferences
-                        .get { disableAudioOffload } ?: false
-                }
-            playerFactory
-                .createAudioPlayer(disableAudioOffload = disableAudioOffload)
-                .also {
-                    it.addListener(MusicPlayerListener(it, _state))
-                }
+        // Read by ensurePlayer before the player is built, so building it never waits on the
+        // preferences
+        @Volatile
+        private var disableAudioOffload = false
+
+        // Built on first use only: stopping music that never played (as every video playback
+        // does first) leaves it unbuilt
+        private val playerLazy =
+            lazy {
+                playerFactory
+                    .createAudioPlayer(disableAudioOffload = disableAudioOffload)
+                    .also {
+                        it.addListener(MusicPlayerListener(it, _state))
+                    }
+            }
+
+        val player: Player by playerLazy
+
+        /** Whether the music player has been built. */
+        @VisibleForTesting
+        internal val playerBuilt: Boolean get() = playerLazy.isInitialized()
+
+        /**
+         * Builds the player if needed, reading its preference off the main thread first. The
+         * player itself is built on the main thread, which it then runs on.
+         */
+        private suspend fun ensurePlayer(): Player {
+            if (!playerLazy.isInitialized()) {
+                disableAudioOffload =
+                    withContext(WholphinDispatchers.Default) {
+                        userPreferencesService
+                            .getCurrent()
+                            .appPreferences.experimentalPreferences
+                            .get { disableAudioOffload } ?: false
+                    }
+            }
+            return onMain { player }
         }
 
         private val mutex = Mutex()
@@ -118,6 +142,7 @@ class MusicService
          * Sets up the media session, activity tracking, and actual playback
          */
         suspend fun start() {
+            ensurePlayer()
             if (mediaSession == null) {
                 mutex.withLock {
                     if (mediaSession == null) {
@@ -158,6 +183,11 @@ class MusicService
                 }
                 mediaSession?.release()
                 mediaSession = null
+                if (!playerLazy.isInitialized()) {
+                    // Nothing has played, so there is no player to stop
+                    _state.update { MusicServiceState.EMPTY }
+                    return
+                }
                 onMain {
                     websocketJob?.cancel()
                     websocketJob = null
@@ -203,6 +233,7 @@ class MusicService
             shuffled: Boolean,
         ) = withContext(WholphinDispatchers.IO) {
             Timber.d("setQueue: %s items, startIndex=%s, shuffled=%s", items.size, startIndex, shuffled)
+            ensurePlayer()
             withContext(WholphinDispatchers.Main) {
                 player.setMediaItems(emptyList())
                 player.shuffleModeEnabled = shuffled
@@ -224,6 +255,7 @@ class MusicService
                 items
                     .filter { it.type == BaseItemKind.AUDIO }
                     .map { convert(it, preferAc3Surround) }
+            ensurePlayer()
             withContext(WholphinDispatchers.Main) {
                 player.setMediaItems(mediaItems)
                 player.shuffleModeEnabled = shuffled
@@ -242,6 +274,7 @@ class MusicService
             if (item.type == BaseItemKind.AUDIO) {
                 val preferAc3Surround = preferAc3Surround()
                 val mediaItem = convert(item, preferAc3Surround)
+                ensurePlayer()
                 withContext(WholphinDispatchers.Main) {
                     if (index != null) {
                         player.addMediaItem(index, mediaItem)
@@ -269,6 +302,7 @@ class MusicService
             startIndex: Int,
         ) = loading {
             val preferAc3Surround = preferAc3Surround()
+            ensurePlayer()
             var remaining = startIndex
             list.indices
                 .chunked(25)
@@ -407,6 +441,7 @@ class MusicService
          */
         suspend fun playNext(song: BaseItem) {
             val mediaItem = convert(song, preferAc3Surround())
+            ensurePlayer()
             onMain {
                 player.addMediaItem(state.value.currentIndex + 1, mediaItem)
                 if (player.mediaItemCount == 1) {

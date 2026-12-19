@@ -29,6 +29,7 @@ import com.github.damontecres.wholphin.services.SuggestionService
 import com.github.damontecres.wholphin.services.SuggestionsResource
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.deleteItem
+import com.github.damontecres.wholphin.services.onePerShow
 import com.github.damontecres.wholphin.ui.OneTimeLaunchedEffect
 import com.github.damontecres.wholphin.ui.data.AddPlaylistViewModel
 import com.github.damontecres.wholphin.ui.data.ItemDetailsDialog
@@ -36,6 +37,7 @@ import com.github.damontecres.wholphin.ui.data.ItemDetailsDialogInfo
 import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.detail.PlaylistDialog
 import com.github.damontecres.wholphin.ui.detail.music.addToQueue
+import com.github.damontecres.wholphin.ui.glass.home.HomeLoadingShape
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -53,6 +55,7 @@ import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,7 +66,6 @@ import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import timber.log.Timber
-import java.util.UUID
 
 @HiltViewModel(assistedFactory = RecommendedViewModel.Factory::class)
 class RecommendedViewModel
@@ -97,6 +99,10 @@ class RecommendedViewModel
 
         private val _state = MutableStateFlow(RecommendedState())
         val state: StateFlow<RecommendedState> = _state
+
+        /** The shape each row draws while it loads; the suggestions row after them is posters. */
+        val loadingShapes: List<HomeLoadingShape> =
+            recommendedRows.map { if (it.landscape) HomeLoadingShape.Landscape else HomeLoadingShape.Poster }
 
         fun init() {
             viewModelScope.launchDefault {
@@ -160,6 +166,7 @@ class RecommendedViewModel
                 row.handler
                     .execute(api, request)
                     .toBaseItems(api, true)
+                    .let { items -> if (row.onePerShow) onePerShow(items) { it } else items }
             } else {
                 ApiRequestPager(
                     api,
@@ -342,6 +349,10 @@ data class RecommendedRow<T>(
     val title: Int,
     val handler: RequestHandler<T>,
     val request: T,
+    /** Filled with landscape Up Next tiles (continue watching, episodes) rather than posters. */
+    val landscape: Boolean = false,
+    /** Glassfin: keep only each show's most recent item (Continue Watching). */
+    val onePerShow: Boolean = false,
 )
 
 @Composable
@@ -406,10 +417,16 @@ fun RecommendedContent(
 
             // Glassfin: the library's suggestions as Apple shelves (no hero).
             val chrome = com.github.damontecres.wholphin.ui.glass.nav.LocalGlassChrome.current
+            val currentPosition = remember { { position } }
+            val loadingShape =
+                remember(viewModel) {
+                    { i: Int -> viewModel.loadingShapes.getOrElse(i) { HomeLoadingShape.Poster } }
+                }
             com.github.damontecres.wholphin.ui.glass.home.GlassHomeContent(
                 homeRows = state.rows,
                 slides = emptyList(),
-                position = position,
+                position = currentPosition,
+                loadingShape = loadingShape,
                 onClickItem = { _, item ->
                     viewModel.navigationManager.navigateTo(item.destination())
                 },

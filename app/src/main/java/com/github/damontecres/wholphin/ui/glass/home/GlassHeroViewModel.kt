@@ -6,8 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.services.FavoriteWatchManager
+import com.github.damontecres.wholphin.services.HomeDataService
+import com.github.damontecres.wholphin.services.NavDrawerService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.UserPreferencesService
+import com.github.damontecres.wholphin.ui.glass.GlassDebug
 import com.github.damontecres.wholphin.ui.glass.appleSeasonEpisode
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -16,24 +19,33 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.client.extensions.tvShowsApi
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
-import org.jellyfin.sdk.api.client.extensions.userViewsApi
+import org.jellyfin.sdk.api.sockets.subscribe
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemSortBy
+import org.jellyfin.sdk.model.api.LibraryChangedMessage
 import org.jellyfin.sdk.model.api.SortOrder
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.jellyfin.sdk.model.api.request.GetLatestMediaRequest
@@ -51,8 +63,20 @@ private const val HERO_WAIT_MS = 4000L
  */
 private const val REFRESH_AFTER_MS = 30 * 60 * 1000L
 
+/**
+ * How long after Jellyfin's last "library changed" message the hero reloads: the sorter files a
+ * film and its subtitles, or several films, in a burst of messages, and one reload covers them.
+ */
+private const val LIBRARY_SETTLE_MS = 5_000L
+
 /** Slides whose Play button is worked out before the hero first shows (the first and its neighbours). */
 private const val RESOLVE_FIRST = 3
+
+/** How long the remaining Play buttons wait for Home's rows to finish loading before going ahead. */
+private const val ROWS_WAIT_MS = 10_000L
+
+/** How many shows' Play buttons are worked out at once after the first few. */
+private const val RESOLVE_REST_AT_ONCE = 2
 
 /**
  * The hero's titles from the Recently Added rows' items: an episode or season stands for its show
@@ -90,6 +114,7 @@ data class HeroSlide(
  * request and length), newest first: films by when they were added, shows by their newest
  * episode. Titles without a logo or a backdrop are left out, and a show appears once.
  */
+@OptIn(FlowPreview::class)
 @HiltViewModel
 class GlassHeroViewModel
     @Inject
@@ -98,6 +123,8 @@ class GlassHeroViewModel
         private val serverRepository: ServerRepository,
         private val userPreferencesService: UserPreferencesService,
         private val favoriteWatchManager: FavoriteWatchManager,
+        private val navDrawerService: NavDrawerService,
+        private val homeDataService: HomeDataService,
         val navigationManager: NavigationManager,
     ) : ViewModel() {
         private val _slides = MutableStateFlow<List<HeroSlide>?>(null)
@@ -107,11 +134,40 @@ class GlassHeroViewModel
         private var loadedAt = 0L
         private var loadJob: Job? = null
 
+        init {
+            // New titles join the hero as soon as Jellyfin has them, instead of after the half
+            // hour load() otherwise waits. Jellyfin tells its clients whenever items are added or removed;
+            // the reload happens behind the hero already showing, so nothing flickers. Collected on
+            // the main thread, like Home's own calls to load().
+            viewModelScope.launch {
+                api.webSocket
+                    .subscribe<LibraryChangedMessage>()
+                    .filter { msg ->
+                        Timber.d(
+                            "Hero: library changed message (%d added, %d removed, %d updated)",
+                            msg.data?.itemsAdded?.size ?: 0,
+                            msg.data?.itemsRemoved?.size ?: 0,
+                            msg.data?.itemsUpdated?.size ?: 0,
+                        )
+                        val info = msg.data
+                        !info?.itemsAdded.isNullOrEmpty() || !info?.itemsRemoved.isNullOrEmpty()
+                    }.debounce(LIBRARY_SETTLE_MS)
+                    .catch { ex -> Timber.w(ex, "Hero: library change messages stopped; Home's half-hourly reload still applies") }
+                    .collect {
+                        if (loadedFor != null) {
+                            Timber.i("Hero: library changed, reloading")
+                            load(force = true)
+                        }
+                    }
+            }
+        }
+
         /** Loads the hero, or reloads it if it is older than [REFRESH_AFTER_MS]; call when Home shows. */
         fun load(force: Boolean = false) {
             val userId = serverRepository.currentUser?.id ?: return
             val fresh = loadedFor == userId && _slides.value != null && SystemClock.elapsedRealtime() - loadedAt < REFRESH_AFTER_MS
             if (!force && (fresh || loadJob?.isActive == true)) return
+            if (force) loadJob?.cancel()
             if (loadedFor != userId) _slides.value = null
             loadedFor = userId
             loadJob =
@@ -152,10 +208,11 @@ class GlassHeroViewModel
                     ItemFields.DATE_LAST_MEDIA_ADDED,
                 )
             val images = listOf(ImageType.LOGO, ImageType.BACKDROP)
+            // The same library list Home and the sidebar use (shared, not fetched again)
+            val tvAccess = serverRepository.currentUserDto?.takeIf { it.id == userId }?.tvAccess ?: false
             val views =
-                api.userViewsApi
-                    .getUserViews(userId = userId)
-                    .content.items
+                navDrawerService
+                    .getAllUserLibraries(userId, tvAccess)
                     .filter { it.collectionType == CollectionType.MOVIES || it.collectionType == CollectionType.TVSHOWS }
             val latest =
                 coroutineScope {
@@ -166,7 +223,7 @@ class GlassHeroViewModel
                                     .getLatestMedia(
                                         GetLatestMediaRequest(
                                             userId = userId,
-                                            parentId = view.id,
+                                            parentId = view.itemId,
                                             fields = fields,
                                             enableImageTypes = images,
                                             imageTypeLimit = 1,
@@ -225,13 +282,28 @@ class GlassHeroViewModel
             }
         }
 
-        /** Works out the Play button of every show not done yet, then updates the hero once. */
+        /**
+         * Works out the Play button of every show not done yet, then updates the hero once. Waits
+         * for Home's rows to finish loading first, and asks for two shows at a time, so these
+         * requests never hold up the rows.
+         */
         private suspend fun resolveRest(userId: UUID) {
+            if (_slides.value?.drop(RESOLVE_FIRST)?.any { it.item.type == BaseItemKind.SERIES } != true) return
+            // Switched off from adb, they all go out at once straight away, as they used to: for
+            // comparing timings on the TV.
+            val holdBack = !GlassDebug.skip("herodefer")
+            if (holdBack) withTimeoutOrNull(ROWS_WAIT_MS) { homeDataService.homeRowsReady.first { it } }
             val current = _slides.value ?: return
-            if (current.none { it.item.type == BaseItemKind.SERIES }) return
+            val semaphore = Semaphore(RESOLVE_REST_AT_ONCE)
             val resolved =
                 coroutineScope {
-                    current.drop(RESOLVE_FIRST).map { async { resolve(userId, it) } }.awaitAll()
+                    current
+                        .drop(RESOLVE_FIRST)
+                        .map {
+                            async {
+                                if (holdBack) semaphore.withPermit { resolve(userId, it) } else resolve(userId, it)
+                            }
+                        }.awaitAll()
                 }
             _slides.update { list ->
                 if (list == null) return@update null

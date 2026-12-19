@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.remember
@@ -26,7 +24,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
-import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.filter.FilterValueOption
 import com.github.damontecres.wholphin.data.filter.ItemFilterBy
 import com.github.damontecres.wholphin.data.model.BaseItem
@@ -36,11 +33,13 @@ import com.github.damontecres.wholphin.ui.AspectRatios
 import com.github.damontecres.wholphin.ui.cards.GridCard
 import com.github.damontecres.wholphin.ui.data.SortAndDirection
 import com.github.damontecres.wholphin.ui.detail.GridItemDetails
+import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
+import com.github.damontecres.wholphin.ui.glass.GlassIcons
+import com.github.damontecres.wholphin.ui.glass.ap
 import com.github.damontecres.wholphin.ui.ifElse
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.ItemSortBy
-import kotlin.time.Duration
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -58,6 +57,8 @@ fun CollectionFolderViewScope.CollectionFolderGrid(
     cardContent: @Composable CollectionFolderViewScope.(GridItemDetails<BaseItem>) -> Unit,
     modifier: Modifier = Modifier,
     positionCallback: ((columns: Int, position: Int) -> Unit)? = null,
+    emptyTitle: String = "Nothing Here Yet",
+    emptyMessage: String? = null,
 ) {
     // Glassfin: tvOS's grid of lockups in place of Wholphin's card grid.
     val people = items.firstOrNull { it != null }?.type == org.jellyfin.sdk.model.api.BaseItemKind.PERSON
@@ -79,6 +80,8 @@ fun CollectionFolderViewScope.CollectionFolderGrid(
         onPlay = onClickPlay,
         letterPosition = if (sortAndDirection.sort == ItemSortBy.SORT_NAME) letterPosition else null,
         positionCallback = positionCallback,
+        emptyText = emptyTitle,
+        emptyMessage = emptyMessage,
         modifier = modifier,
     ) { index, item, focusRequester, onFocus ->
         com.github.damontecres.wholphin.ui.glass.ItemTile(
@@ -253,6 +256,10 @@ data class GridClickActions(
     val onClickPlayRemoteButton: ((Int, BaseItem) -> Unit)? = null,
 )
 
+/** The header's buttons: Apple's 66 px, 24 px apart as on the product pages. */
+private const val HEADER_BUTTON_SIZE = 66
+private const val HEADER_BUTTON_GAP = 24
+
 @Composable
 fun CollectionFolderHeader(
     listIsNotEmpty: Boolean,
@@ -298,8 +305,10 @@ fun CollectionFolderHeader(
             // Glassfin: the controls line up with the grid's safe area (no letter bar to clear).
             val safeX = com.github.damontecres.wholphin.ui.glass.GlassLayout.SAFE_X.dp / 2
 
+            // Glassfin: tvOS buttons, as on the product pages: Sort as a capsule naming the current
+            // sort, the rest 66 px glass circles that grow and turn white on focus.
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(HEADER_BUTTON_GAP.ap),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier =
                     Modifier
@@ -307,7 +316,7 @@ fun CollectionFolderHeader(
                         .fillMaxWidth(),
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(HEADER_BUTTON_GAP.ap),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier,
                 ) {
@@ -335,10 +344,11 @@ fun CollectionFolderHeader(
                             onShow = onShowFilterDropdown,
                         )
                     }
-                    ExpandableFaButton(
-                        title = R.string.view_options,
-                        iconStringRes = R.string.fa_sliders,
+                    GlassCircleButton(
+                        icon = GlassIcons.MoreHoriz,
+                        description = "View Options",
                         onClick = onClickShowViewOptions,
+                        sizePx = HEADER_BUTTON_SIZE,
                         modifier =
                             Modifier.ifElse(
                                 sortOptions.isEmpty() && filterOptions.isEmpty(),
@@ -349,33 +359,34 @@ fun CollectionFolderHeader(
 
                 Spacer(Modifier.weight(1f))
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier,
-                ) {
-                    ExpandableFaButton(
-                        title = R.string.sort_by_random,
-                        iconStringRes = R.string.fa_dice,
-                        onClick = onClickRandom,
-                        modifier = Modifier.focusRequester(randomButtonFocusRequester),
-                        enabled = listIsNotEmpty,
-                    )
-
-                    if (playEnabled) {
-                        ExpandablePlayButton(
-                            title = R.string.play,
-                            resume = Duration.ZERO,
-                            icon = Icons.Default.PlayArrow,
-                            onClick = { onClickPlayAll.invoke(false) },
-                            enabled = listIsNotEmpty,
+                // Apple leaves out what can't be used: nothing to pick from or play while empty.
+                if (listIsNotEmpty) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(HEADER_BUTTON_GAP.ap),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier,
+                    ) {
+                        GlassCircleButton(
+                            icon = GlassIcons.Dice,
+                            description = "Random",
+                            onClick = onClickRandom,
+                            sizePx = HEADER_BUTTON_SIZE,
+                            focusRequester = randomButtonFocusRequester,
                         )
-                        ExpandableFaButton(
-                            title = R.string.shuffle,
-                            iconStringRes = R.string.fa_shuffle,
-                            onClick = { onClickPlayAll.invoke(true) },
-                            enabled = listIsNotEmpty,
-                        )
+                        if (playEnabled) {
+                            GlassCircleButton(
+                                icon = GlassIcons.Play,
+                                description = "Play",
+                                onClick = { onClickPlayAll.invoke(false) },
+                                sizePx = HEADER_BUTTON_SIZE,
+                            )
+                            GlassCircleButton(
+                                icon = GlassIcons.Shuffle,
+                                description = "Shuffle",
+                                onClick = { onClickPlayAll.invoke(true) },
+                                sizePx = HEADER_BUTTON_SIZE,
+                            )
+                        }
                     }
                 }
             }

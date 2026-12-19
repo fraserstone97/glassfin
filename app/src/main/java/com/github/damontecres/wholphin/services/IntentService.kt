@@ -10,10 +10,12 @@ import com.github.damontecres.wholphin.ui.detail.series.SeasonEpisodeIds
 import com.github.damontecres.wholphin.ui.nav.Destination
 import kotlinx.coroutines.flow.first
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.exception.InvalidStatusException
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.serializer.toUUIDOrNull
 import timber.log.Timber
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -55,20 +57,35 @@ class IntentService
 
             if (action == Intent.ACTION_SEARCH || action == "search") {
                 val query = intent.getStringParam(SearchManager.QUERY)
-                return IntentResult.Target(listOf(Destination.Search(query ?: "")))
+                // Glassfin: listen=true starts dictation on arrival. The TV's assistant (Glass Home)
+                // hands the remote's mic over this way when Glassfin is in front.
+                val listen = intent.getBooleanExtra(INTENT_LISTEN, false) || intent.data?.getQueryParameter(INTENT_LISTEN) == "true"
+                val listenAt = if (listen) System.currentTimeMillis() else 0L
+                return IntentResult.Target(listOf(Destination.Search(query ?: "", listen = listen, listenAt = listenAt)))
             }
 
             val itemId = intent.getStringParam("itemId")?.toUUIDOrNull()
             val item =
                 itemId?.let {
                     try {
-                        api.userLibraryApi
-                            .getItem(itemId)
-                            .content
-                            .let { BaseItem(it) }
+                        fetchItem(itemId)
                     } catch (ex: Exception) {
-                        Timber.w(ex, "Error fetching item %s", itemId)
-                        return IntentResult.Error("Could not fetch item $itemId")
+                        if (!ex.isUnauthorized()) {
+                            Timber.w(ex, "Error fetching item %s", itemId)
+                            return IntentResult.Error("Could not fetch item $itemId")
+                        }
+                        // The server refused the saved sign-in (it has expired, say), so sign in
+                        // again and ask once more rather than report the title as missing.
+                        Timber.w(ex, "Item request refused, signing in again")
+                        if (!signInAgain()) {
+                            return IntentResult.Error("Could not sign in to the server")
+                        }
+                        try {
+                            fetchItem(itemId)
+                        } catch (retryEx: Exception) {
+                            Timber.w(retryEx, "Error fetching item %s", itemId)
+                            return IntentResult.Error("Could not fetch item $itemId")
+                        }
                     }
                 }
             val itemDestination = item?.destination()
@@ -85,16 +102,21 @@ class IntentService
                     }
 
                     ACTION_PLAYBACK, "play" -> {
-                        if (itemId == null || itemDestination == null) {
+                        if (itemId == null || item == null || itemDestination == null) {
                             return IntentResult.Error("Cannot start playback with no itemId")
                         }
                         val position = intent.getLongParam("position")?.coerceAtLeast(0)
                         val shuffle = intent.getBooleanExtra("shuffle", false)
+                        // resume=true starts where the viewer stopped (the server's resume point,
+                        // from the item just fetched); an explicit position wins.
+                        val resume =
+                            intent.getBooleanExtra(INTENT_RESUME, false) ||
+                                intent.data?.getQueryParameter(INTENT_RESUME) == "true"
 
                         val playbackDestination =
                             Destination.Playback(
                                 itemId = itemId,
-                                positionMs = position ?: 0L,
+                                positionMs = position ?: if (resume) item.resumeMs else 0L,
                                 shuffle = shuffle,
                             )
 
@@ -131,7 +153,14 @@ class IntentService
                     IntentResult.Error("Error restoring user")
                 }
             } else if (appPrefs.signInAutomatically) {
-                Timber.v("No current user, so restoring last")
+                val current = serverRepository.current.value
+                if (current != null && !current.user.isProtected) {
+                    // Already signed in (Glassfin was running): keep that session, as a hot
+                    // reload does, rather than sign in again before every hand-off.
+                    Timber.v("Intent uses the signed-in user")
+                    return null
+                }
+                Timber.v("No signed-in user to keep, so restoring the last session")
                 val result = serverRepository.restoreLastSession()
                 Timber.v("Restored result=%s", result)
                 when (result) {
@@ -153,6 +182,25 @@ class IntentService
                 IntentResult.Error("Auto sign-in not enabled")
             }
         }
+
+        private suspend fun fetchItem(itemId: UUID): BaseItem =
+            api.userLibraryApi
+                .getItem(itemId)
+                .content
+                .let { BaseItem(it) }
+
+        private fun Exception.isUnauthorized() = this is InvalidStatusException && status == 401
+
+        /** Restores the last session after the server refused the current one. */
+        private suspend fun signInAgain(): Boolean =
+            try {
+                val restored = serverRepository.restoreLastSession()
+                Timber.v("Signed in again, result=%s", restored)
+                restored is RestoredSession.Success
+            } catch (ex: Exception) {
+                Timber.w(ex, "Could not sign in again")
+                false
+            }
 
         private fun Intent.getStringParam(key: String) = getStringExtra(key) ?: data?.getQueryParameter(key)
 
@@ -199,6 +247,8 @@ class IntentService
             const val INTENT_SEASON_ID = "seaId"
             const val INTENT_SERVER_ID = "serverId"
             const val INTENT_USER_ID = "userId"
+            const val INTENT_LISTEN = "listen"
+            const val INTENT_RESUME = "resume"
 
             const val ACTION_PLAYBACK = "app.glasshome.glassfin.PLAYBACK"
         }

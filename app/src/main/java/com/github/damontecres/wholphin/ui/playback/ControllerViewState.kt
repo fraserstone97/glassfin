@@ -24,6 +24,12 @@ class ControllerViewState internal constructor(
     private var _controlsVisible by mutableStateOf(false)
     val controlsVisible get() = _controlsVisible
 
+    /**
+     * Glassfin: set while playback is paused. As on tvOS, the controls then stay up instead of
+     * timing out: the usual timeout never hides them, though Back still does.
+     */
+    var pinned = false
+
     fun showControls(milliseconds: Long = hideMilliseconds) {
         if (controlsEnabled) {
             _controlsVisible = true
@@ -36,7 +42,7 @@ class ControllerViewState internal constructor(
     }
 
     fun pulseControls(milliseconds: Long = hideMilliseconds) {
-        channel.trySend(milliseconds)
+        channel.trySend(if (pinned && milliseconds == hideMilliseconds) Long.MAX_VALUE else milliseconds)
     }
 
     @OptIn(FlowPreview::class)

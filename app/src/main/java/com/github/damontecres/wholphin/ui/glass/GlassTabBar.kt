@@ -28,6 +28,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -199,5 +200,9 @@ internal fun GlassTab(
 @Composable
 fun Modifier.chromeVisibility(visible: Boolean): Modifier {
     val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(if (visible) 200 else 150), label = "chrome")
-    return this.graphicsLayer { this.alpha = alpha }
+    // Each thing drawn fades on its own rather than through an offscreen copy of the bar.
+    return this.graphicsLayer {
+        this.alpha = alpha
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+    }
 }

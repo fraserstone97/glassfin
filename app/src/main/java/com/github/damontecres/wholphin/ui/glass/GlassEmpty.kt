@@ -18,23 +18,24 @@ import androidx.compose.ui.text.style.TextAlign
 import com.github.damontecres.wholphin.ui.tryRequestFocus
 
 /**
- * Apple's empty page: a bold title and one grey line, centred, nothing else. The page still
- * takes focus (invisibly) so Back and the sidebar behave as on a full page.
+ * Apple's empty page: a bold title and one grey line, centred, nothing else. With [takeFocus] the
+ * page still takes focus (invisibly) so Back and the sidebar behave as on a full page; without it
+ * focus stays where it is, for an empty area under controls that can fill it (a library's Filter).
  */
 @Composable
 fun GlassEmptyState(
     title: String,
     message: String?,
     modifier: Modifier = Modifier,
+    takeFocus: Boolean = true,
 ) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.tryRequestFocus() }
+    if (takeFocus) LaunchedEffect(Unit) { focus.tryRequestFocus() }
     Box(
         modifier =
             modifier
                 .fillMaxSize()
-                .focusRequester(focus)
-                .focusable(),
+                .then(if (takeFocus) Modifier.focusRequester(focus).focusable() else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {

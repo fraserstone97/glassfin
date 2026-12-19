@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -18,6 +19,7 @@ import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.services.BackdropService
 import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.ui.components.ErrorMessage
+import com.github.damontecres.wholphin.ui.glass.PageFades
 import com.github.damontecres.wholphin.ui.launchIO
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -59,6 +61,7 @@ fun ApplicationContent(
         // backdrop (empty since BackdropService stopped fetching) still cost the TV's GPU an
         // offscreen layer and three blend passes under every page, every frame.
         val navDrawerListState = rememberLazyListState()
+        val pageFades = remember { PageFades() }
         NavDisplay(
             backStack = navigationManager.backStack,
             onBack = { navigationManager.goBack() },
@@ -66,10 +69,11 @@ fun ApplicationContent(
                 listOf(
                     rememberSaveableStateHolderNavEntryDecorator(),
                     rememberViewModelStoreNavEntryDecorator(),
+                    remember(pageFades) { pageFades.decorator() },
                 ),
-            // Glassfin: the Apple TV app's 300 ms one-sided crossfade.
-            transitionSpec = { com.github.damontecres.wholphin.ui.glass.GlassTransitions.push },
-            popTransitionSpec = { com.github.damontecres.wholphin.ui.glass.GlassTransitions.pop },
+            // Glassfin: the Apple TV app's 300 ms one-sided crossfade, drawn by each page.
+            transitionSpec = { pageFades.push() },
+            popTransitionSpec = { pageFades.pop() },
             entryProvider = { key ->
                 key as Destination
                 val contentKey = "${key}_${server?.id}_${user?.id}"

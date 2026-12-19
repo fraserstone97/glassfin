@@ -1,6 +1,8 @@
 package com.github.damontecres.wholphin.services
 
 import android.content.Context
+import android.os.SystemClock
+import androidx.annotation.VisibleForTesting
 import com.github.damontecres.wholphin.data.ServerPreferencesDao
 import com.github.damontecres.wholphin.data.ServerRepository
 import com.github.damontecres.wholphin.data.model.JellyfinUser
@@ -19,12 +21,16 @@ import com.github.damontecres.wholphin.util.supportedCollectionTypes
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.exception.InvalidStatusException
@@ -34,6 +40,7 @@ import org.jellyfin.sdk.model.api.CollectionType
 import org.jellyfin.sdk.model.api.UserDto
 import timber.log.Timber
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.hours
@@ -56,7 +63,19 @@ class NavDrawerService
         private val _state = MutableStateFlow(NavDrawerItemState())
         val state: StateFlow<NavDrawerItemState> = _state
 
+        /** The current user's libraries, shared by Home, the hero, Home settings and the drawer. */
+        private val libraries = MutableStateFlow<UserLibraries?>(null)
+        private val librariesLock = Mutex()
+
+        /** Bumped whenever the cached libraries are dropped, so a fetch already out doesn't refill them. */
+        private val librariesGeneration = AtomicInteger()
+
+        @VisibleForTesting
+        internal var now: () -> Long = SystemClock::elapsedRealtime
+
         init {
+            var lastUserId: UUID? = null
+            var lastUserDto: ServerUserConfig? = null
             // Handle updating the nav drawer when the user changes
             combine(
                 serverRepository.currentUserFlow,
@@ -71,6 +90,21 @@ class NavDrawerService
                     userDto?.id,
                     discoverActive,
                 )
+                // Another user, or a change to this user's server settings (which libraries they
+                // can see, and in what order), means the libraries must be fetched again.
+                val previousDto = lastUserDto
+                if (lastUserId != null && user?.id != lastUserId) {
+                    invalidateLibraries()
+                } else if (
+                    previousDto != null &&
+                    userDto != null &&
+                    previousDto.id == userDto.id &&
+                    previousDto != userDto
+                ) {
+                    invalidateLibraries()
+                }
+                lastUserId = user?.id
+                if (userDto != null) lastUserDto = userDto
                 try {
                     if (user != null && userDto != null && user.id == userDto.id) {
                         updateNavDrawer(user, userDto, discoverActive)
@@ -124,35 +158,70 @@ class NavDrawerService
 
         /**
          * Get all the libraries the user has access to
+         *
+         * Fetched once and kept for the session: callers asking at the same time share one
+         * request. The list is fetched again after [LIBRARIES_MAX_AGE_MS], for another user, or
+         * after [invalidateLibraries].
          */
         suspend fun getAllUserLibraries(
             userId: UUID,
             tvAccess: Boolean,
-        ): List<Library> {
-            val userViews =
-                api.userViewsApi
-                    .getUserViews(userId = userId)
-                    .content.items
-            val recordingFolders =
-                if (tvAccess) {
-                    try {
-                        api.liveTvApi
-                            .getRecordingFolders(userId = userId)
-                            .content.items
-                            .map { it.id }
-                            .toSet()
-                    } catch (ex: InvalidStatusException) {
-                        if (ex.status == 401 || ex.status == 403) {
-                            Timber.w("Got HTTP %s querying for recording folders", ex.status)
-                            emptySet()
+        ): List<Library> =
+            librariesLock.withLock {
+                libraries.value
+                    ?.takeIf {
+                        it.userId == userId &&
+                            it.tvAccess == tvAccess &&
+                            now() - it.fetchedAt < LIBRARIES_MAX_AGE_MS
+                    }?.let { return@withLock it.libraries }
+                val generation = librariesGeneration.get()
+                val fetched = fetchAllUserLibraries(userId, tvAccess)
+                if (generation == librariesGeneration.get()) {
+                    libraries.value = UserLibraries(userId, tvAccess, fetched, now())
+                }
+                fetched
+            }
+
+        /**
+         * Drops the cached libraries, so the next request fetches them again
+         */
+        fun invalidateLibraries() {
+            librariesGeneration.incrementAndGet()
+            libraries.value = null
+        }
+
+        private suspend fun fetchAllUserLibraries(
+            userId: UUID,
+            tvAccess: Boolean,
+        ): List<Library> =
+            coroutineScope {
+                // Both requests go out together
+                val recordingFoldersAsync =
+                    async {
+                        if (tvAccess) {
+                            try {
+                                api.liveTvApi
+                                    .getRecordingFolders(userId = userId)
+                                    .content.items
+                                    .map { it.id }
+                                    .toSet()
+                            } catch (ex: InvalidStatusException) {
+                                if (ex.status == 401 || ex.status == 403) {
+                                    Timber.w("Got HTTP %s querying for recording folders", ex.status)
+                                    emptySet()
+                                } else {
+                                    throw ex
+                                }
+                            }
                         } else {
-                            throw ex
+                            emptySet()
                         }
                     }
-                } else {
-                    emptySet()
-                }
-            val libraries =
+                val userViews =
+                    api.userViewsApi
+                        .getUserViews(userId = userId)
+                        .content.items
+                val recordingFolders = recordingFoldersAsync.await()
                 userViews
                     .filter { it.collectionType in supportedCollectionTypes || it.id in recordingFolders }
                     .map {
@@ -164,8 +233,7 @@ class NavDrawerService
                             isRecordingFolder = it.id in recordingFolders,
                         )
                     }
-            return libraries
-        }
+            }
 
         /**
          * Get the libraries that the user has not "pinned". These will show in the More section.
@@ -251,6 +319,17 @@ class NavDrawerService
             }
         }
     }
+
+/** The libraries fetched for a user, and when. */
+private data class UserLibraries(
+    val userId: UUID,
+    val tvAccess: Boolean,
+    val libraries: List<Library>,
+    val fetchedAt: Long,
+)
+
+/** How long the cached libraries are used before being fetched again (as Home's full reload). */
+private const val LIBRARIES_MAX_AGE_MS = 30 * 60 * 1000L
 
 data class NavDrawerItemState(
     val items: List<NavDrawerItem> = emptyList(),

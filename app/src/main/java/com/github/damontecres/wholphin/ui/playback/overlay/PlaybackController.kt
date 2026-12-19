@@ -7,6 +7,7 @@ import com.github.damontecres.wholphin.ui.glass.ap
 import com.github.damontecres.wholphin.ui.glass.GlassType
 import com.github.damontecres.wholphin.ui.glass.GlassButton
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.RowScope
@@ -38,6 +39,7 @@ import androidx.media3.common.Player
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.ui.formatTime
+import com.github.damontecres.wholphin.ui.glass.home.ratingLabel
 import com.github.damontecres.wholphin.ui.playback.ControllerViewState
 import com.github.damontecres.wholphin.ui.playback.PlaybackDialogType
 import kotlinx.coroutines.delay
@@ -71,6 +73,9 @@ fun PlaybackController(
     staged: Boolean = true,
     hasChapters: Boolean = false,
     barModifier: Modifier = Modifier,
+    exitAlpha: () -> Float = { 1f },
+    scrubHooks: ScrubHooks = ScrubHooks.None,
+    hasInfo: Boolean = false,
 ) {
     Column(modifier = modifier) {
         Controller(
@@ -93,7 +98,18 @@ fun PlaybackController(
             staged = staged,
             barModifier = barModifier,
             onDownFromButtons = nextState?.let { { onChangeState(it) } },
+            exitAlpha = exitAlpha,
+            scrubHooks = scrubHooks,
             extraButtons = {
+                if (hasInfo) {
+                    GlassButton(
+                        text = "Info",
+                        onClick = { onChangeState(OverlayViewState.INFO) },
+                        heightPx = 61,
+                        sidePaddingPx = 30,
+                        onFocus = { controllerViewState.pulseControls() },
+                    )
+                }
                 if (hasChapters) {
                     GlassButton(
                         text = stringResource(R.string.chapters),
@@ -118,18 +134,38 @@ fun PlaybackController(
     }
 }
 
-/** tvOS's line above the title: "S1, E2 · Deuce" for an episode, the year for a film. */
+/** tvOS's line above the title: "S1, E2 · Deuce" for an episode, the year and rating for a film. */
 fun playerSubtitle(item: BaseItem): String? {
     val d = item.data
-    return if (item.type == BaseItemKind.EPISODE) {
-        val se =
-            listOfNotNull(d.parentIndexNumber?.let { "S$it" }, d.indexNumber?.let { "E$it" })
-                .joinToString(", ")
-        listOf(se, d.name.orEmpty()).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
-    } else {
-        listOfNotNull(d.productionYear?.toString(), d.officialRating).joinToString(" \u00B7 ")
-    }.ifBlank { null }
+    return playerSubtitleLine(
+        isEpisode = item.type == BaseItemKind.EPISODE,
+        season = d.parentIndexNumber,
+        episode = d.indexNumber,
+        name = d.name,
+        year = d.productionYear,
+        rating = d.officialRating,
+    )
 }
+
+/**
+ * The line above the player's title. Ratings drop a country prefix as the product pages do
+ * ("GB-15" reads "15", "PG-13" stays whole), and one that is left empty is left out.
+ */
+internal fun playerSubtitleLine(
+    isEpisode: Boolean,
+    season: Int?,
+    episode: Int?,
+    name: String?,
+    year: Int?,
+    rating: String?,
+): String? =
+    if (isEpisode) {
+        val se = listOfNotNull(season?.let { "S$it" }, episode?.let { "E$it" }).joinToString(", ")
+        listOf(se, name.orEmpty()).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
+    } else {
+        listOfNotNull(year?.toString(), rating?.let(::ratingLabel)?.takeIf { it.isNotBlank() })
+            .joinToString(" \u00B7 ")
+    }.ifBlank { null }
 
 /** The player's 80 px side margins and its buttons' 54 px above the bottom edge. */
 private const val PLAYER_SIDE = 80
@@ -166,6 +202,9 @@ fun Controller(
     extraButtons: @Composable RowScope.() -> Unit = {},
     barModifier: Modifier = Modifier,
     onDownFromButtons: (() -> Unit)? = null,
+    /** Fades the controls out as they leave (multiplied into each stage's own fade). */
+    exitAlpha: () -> Float = { 1f },
+    scrubHooks: ScrubHooks = ScrubHooks.None,
 ) {
     val seekBarFocused by seekBarInteractionSource.collectIsFocusedAsState()
     // While scrubbing, the title gives way to the preview picture.
@@ -202,7 +241,8 @@ fun Controller(
         modifier =
             modifier
                 .fillMaxWidth()
-                .padding(start = PLAYER_SIDE.ap, end = PLAYER_SIDE.ap, bottom = PLAYER_BOTTOM.ap),
+                // Glassfin: room above the top row for a focused circle's grown plate
+                .padding(start = PLAYER_SIDE.ap, end = PLAYER_SIDE.ap, top = 16.ap, bottom = PLAYER_BOTTOM.ap),
     ) {
         Row(
             verticalAlignment = Alignment.Bottom,
@@ -212,7 +252,10 @@ fun Controller(
                     .padding(bottom = 30.ap)
                     .graphicsLayer {
                         val p = phase(450, 700)
-                        alpha = p * (1f - titleAway)
+                        // Each draw fades on its own: a faded layer is otherwise drawn within the
+                        // row's bounds, cutting the bottom off a circle that grows as it's focused
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                        alpha = p * (1f - titleAway) * exitAlpha()
                         translationY = (1f - p) * 16.ap.toPx() - titleAway * 20.ap.toPx()
                     },
         ) {
@@ -274,10 +317,11 @@ fun Controller(
             onClickPlaybackDialogType = onClickPlaybackDialogType,
             endsAt = stringResource(R.string.ends_at, endTimeStr),
             extraButtons = extraButtons,
-            barAlpha = { phase(100, 300) },
-            buttonsAlpha = { phase(450, 700) },
+            barAlpha = { phase(100, 300) * exitAlpha() },
+            buttonsAlpha = { phase(450, 700) * exitAlpha() },
             barModifier = barModifier,
             onDownFromButtons = onDownFromButtons,
+            scrubHooks = scrubHooks,
         )
     }
 }

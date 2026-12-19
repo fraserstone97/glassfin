@@ -1,6 +1,5 @@
 package com.github.damontecres.wholphin.ui.glass
 
-import android.view.Gravity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.focusable
@@ -27,23 +26,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import com.github.damontecres.wholphin.ui.tryRequestFocus
 import kotlinx.coroutines.launch
 
@@ -107,11 +111,9 @@ fun GlassInfoSheet(
         onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        LaunchedEffect(window) {
-            window?.setDimAmount(0f)
-            window?.setGravity(Gravity.FILL)
-        }
+        // The sheet animates itself both ways: no animation or dim of Android's, set before the
+        // window is first shown.
+        rememberGlassDialogWindow(dim = 0f, fill = true)
         LaunchedEffect(Unit) { open.animateTo(1f, tween(SHEET_OPEN_MS, easing = GlassMotion.EaseOut)) }
         val frost = rememberGlassFrost()
         val frostIn by androidx.compose.animation.core.animateFloatAsState(
@@ -132,8 +134,7 @@ fun GlassInfoSheet(
                     .fillMaxSize()
                     .drawBehind {
                         val f = if (frost == null || GlassDebug.skip("frost")) 0f else frostIn
-                        if (f > 0f) frost?.draw(this, androidx.compose.ui.geometry.Offset.Zero, size, 0f, f * open.value)
-                        drawRect(Color.Black.copy(alpha = (SCRIM + (SCRIM_FROSTED - SCRIM) * f) * open.value))
+                        drawSheetBackground(frost, f, open.value, Offset.Zero)
                     }
                     .focusRequester(focus)
                     .focusable()
@@ -173,6 +174,9 @@ fun GlassInfoSheet(
                         .graphicsLayer {
                             alpha = open.value
                             translationY = (1f - open.value) * 40f * density / 2f
+                            // Lines of text don't overlap, so each can fade on its own
+                            // rather than through a full-screen offscreen copy.
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
                         }.verticalScroll(scroll, enabled = false)
                         .padding(top = 120.ap, bottom = 160.ap),
             ) {
@@ -227,9 +231,8 @@ fun GlassInfoSheet(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .height(SHEET_FADE.ap)
-                        .drawBehind {
-                            val a = (scroll.value / size.height).coerceIn(0f, 1f) * open.value
-                            drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = a), Color.Transparent)))
+                        .sheetEdgeFade(frost, { frostIn }, { open.value }, top = true) {
+                            (scroll.value / size.height).coerceIn(0f, 1f)
                         },
             )
             Box(
@@ -238,13 +241,60 @@ fun GlassInfoSheet(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(SHEET_FADE.ap)
-                        .drawBehind {
-                            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = open.value))))
-                        },
+                        .sheetEdgeFade(frost, { frostIn }, { open.value }, top = false) { 1f },
             )
         }
     }
 }
+
+/** The sheet's background: the frosted page ([f] of it, 0 for none) under its black scrim. */
+private fun DrawScope.drawSheetBackground(
+    frost: Frost?,
+    f: Float,
+    open: Float,
+    origin: Offset,
+) {
+    if (f > 0f) frost?.draw(this, origin, size, 0f, f * open)
+    drawRect(Color.Black.copy(alpha = (SCRIM + (SCRIM_FROSTED - SCRIM) * f) * open))
+}
+
+/**
+ * One of the sheet's edge fades, at the [top] or bottom, [strength] (0 to 1) of the way in. Over
+ * the frosted page it paints the sheet's own background again (frost and scrim) and fades that
+ * out toward the text, on a small layer of its own, so the text fades into the sheet rather than
+ * into black bands. With no frost the background is near black, and a black fade matches it.
+ */
+private fun Modifier.sheetEdgeFade(
+    frost: Frost?,
+    frostIn: () -> Float,
+    open: () -> Float,
+    top: Boolean,
+    strength: DrawScope.() -> Float,
+): Modifier =
+    composed {
+        var at by remember { mutableStateOf(Offset.Zero) }
+        this
+            .then(
+                if (frost != null) {
+                    Modifier
+                        .onGloballyPositioned { at = it.positionInWindow() }
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                } else {
+                    Modifier
+                },
+            ).drawBehind {
+                val f = if (frost == null || GlassDebug.skip("frost")) 0f else frostIn()
+                val edge = strength()
+                fun fade(color: Color) =
+                    Brush.verticalGradient(if (top) listOf(color, Color.Transparent) else listOf(Color.Transparent, color))
+                if (f > 0f) {
+                    drawSheetBackground(frost, f, open(), at)
+                    drawRect(fade(Color.White.copy(alpha = edge)), blendMode = BlendMode.DstIn)
+                } else {
+                    drawRect(fade(Color.Black.copy(alpha = edge * open())))
+                }
+            }
+    }
 
 @Composable
 private fun SheetBlock(

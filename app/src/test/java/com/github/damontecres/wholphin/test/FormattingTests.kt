@@ -1,5 +1,7 @@
 package com.github.damontecres.wholphin.test
 
+import com.github.damontecres.wholphin.preferences.AppPreference
+import com.github.damontecres.wholphin.ui.formatMaxBitrate
 import com.github.damontecres.wholphin.ui.util.StreamFormatting.resolutionString
 import org.junit.Assert
 import org.junit.Test
@@ -19,5 +21,18 @@ class FormattingTests {
         Assert.assertEquals("1080p", resolutionString(1920, 822, false))
 
         Assert.assertEquals("1440p", resolutionString(2560, 1440, false))
+    }
+
+    @Test
+    fun testMaxBitrateStrings() {
+        Assert.assertEquals("No Limit", formatMaxBitrate(AppPreference.NO_LIMIT_BITRATE))
+        Assert.assertEquals("500 kbps", formatMaxBitrate(500 * 1024L))
+        Assert.assertEquals("1 Mbps", formatMaxBitrate(AppPreference.MEGA_BIT))
+        Assert.assertEquals("100 Mbps", formatMaxBitrate(100 * AppPreference.MEGA_BIT))
+        Assert.assertEquals("200 Mbps", formatMaxBitrate(200 * AppPreference.MEGA_BIT))
+        // Every step below No Limit still reads as a number
+        AppPreference.bitrateValues.dropLast(1).forEach {
+            Assert.assertNotEquals("No Limit", formatMaxBitrate(it))
+        }
     }
 }

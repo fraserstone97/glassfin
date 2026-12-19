@@ -1,9 +1,16 @@
 package com.github.damontecres.wholphin.ui.components
 
 import com.github.damontecres.wholphin.ui.tryRequestFocus
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.Layout
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +27,8 @@ import com.github.damontecres.wholphin.ui.glass.GlassMenuSlotRow
 import com.github.damontecres.wholphin.ui.glass.GlassMenuSeparator
 import com.github.damontecres.wholphin.ui.glass.GlassMenuPanel
 import com.github.damontecres.wholphin.ui.glass.GlassMenuDialog
+import com.github.damontecres.wholphin.ui.glass.LocalGlassDialogMotion
+import com.github.damontecres.wholphin.ui.glass.rememberGlassDialogWindow
 import android.content.res.Resources
 import android.view.KeyEvent
 import androidx.annotation.StringRes
@@ -324,6 +333,7 @@ fun DialogPopupContent(
     dismissOnClick: Boolean = true,
     originOf: () -> TransformOrigin = { TransformOrigin.Center },
 ) {
+    val motion = LocalGlassDialogMotion.current
     val focusRequesters = remember(dialogItems.size) { List(dialogItems.size) { FocusRequester() } }
     val firstSelected = remember(dialogItems) { dialogItems.indexOfFirst { it is DialogItem && it.selected } }
     LaunchedEffect(Unit) {
@@ -350,7 +360,9 @@ fun DialogPopupContent(
                         onClick = {
                             if (waiting) return@GlassMenuSlotRow
                             if (dismissOnClick || item.dismissOnClick) {
-                                onDismissRequest.invoke()
+                                // In a menu window the menu shrinks away first; the action
+                                // still runs at once.
+                                if (motion != null) motion.close(then = onDismissRequest) else onDismissRequest.invoke()
                             }
                             item.onClick.invoke()
                         },
@@ -412,6 +424,11 @@ fun ScrollableDialog(
                 usePlatformDefaultWidth = false,
             ),
     ) {
+        // Glassfin: set before the window is first shown, so it opens with the panel's own
+        // animation and no flash of Android's darker default dim.
+        rememberGlassDialogWindow(dim = DIALOG_DIM, fill = false, exitAnim = R.style.GlassDialogWindowAnim)
+        val open = rememberDialogOpen()
+        var at by remember { mutableStateOf(Offset.Zero) }
         ProvideGlassFrost {
             LazyColumn(
                 state = columnState,
@@ -420,10 +437,12 @@ fun ScrollableDialog(
                 content = content,
                 modifier =
                     Modifier
+                        .onGloballyPositioned { at = it.positionInWindow() }
+                        .dialogOpening(open)
                         .width(width)
                         .heightIn(max = maxHeight)
                         .focusable()
-                        .glassPanel(36)
+                        .glassPanel(36, origin = { at })
                         .onKeyEvent {
                             if (it.type == KeyEventType.KeyUp) {
                                 return@onKeyEvent false
@@ -457,16 +476,52 @@ fun BasicDialog(
         onDismissRequest = onDismissRequest,
         properties = properties,
     ) {
-        // Glassfin: the menu's dark glass panel, a little less round for larger sheets.
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        LaunchedEffect(window) { window?.setDimAmount(0.3f) }
+        // Glassfin: the menu's dark glass panel, a little less round for larger sheets. The
+        // window is set up before it's first shown, so it opens with the panel's own animation
+        // and no flash of Android's darker default dim.
+        rememberGlassDialogWindow(dim = DIALOG_DIM, fill = false, exitAnim = R.style.GlassDialogWindowAnim)
+        val open = rememberDialogOpen()
+        var at by remember { mutableStateOf(Offset.Zero) }
         ProvideGlassFrost {
-            Box(modifier = Modifier.glassPanel(36).padding(8.dp)) {
+            Box(
+                modifier =
+                    Modifier
+                        .onGloballyPositioned { at = it.positionInWindow() }
+                        .dialogOpening(open)
+                        .glassPanel(36, origin = { at })
+                        .padding(8.dp),
+            ) {
                 content()
             }
         }
     }
 }
+
+/** Glassfin: the page's dim behind a basic or scrolling dialog. */
+private const val DIALOG_DIM = 0.3f
+
+/** Glassfin: a basic dialog's way in, as an alert's: 250 ms, linear. */
+private const val DIALOG_OPEN_MS = 250
+
+@Composable
+private fun rememberDialogOpen(): Animatable<Float, AnimationVector1D> {
+    val open = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { open.animateTo(1f, tween(DIALOG_OPEN_MS, easing = LinearEasing)) }
+    return open
+}
+
+/**
+ * Glassfin: a dialog panel's way in, scaling 0.9 to 1 as it fades in. Its alpha is applied to
+ * each thing drawn rather than through an offscreen copy of the panel.
+ */
+private fun Modifier.dialogOpening(open: Animatable<Float, AnimationVector1D>): Modifier =
+    graphicsLayer {
+        val s = 0.9f + 0.1f * open.value
+        scaleX = s
+        scaleY = s
+        alpha = open.value
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+    }
 
 /**
  * Shows a confirmation dialog
@@ -521,7 +576,7 @@ fun ConfirmDialogContent(
     modifier = modifier,
 )
 
-/** Glassfin: tvOS's delete alert, the item's name as the message and Delete in red. */
+/** Glassfin: tvOS's delete alert, naming the item, with Delete in red. */
 @Composable
 fun ConfirmDeleteDialog(
     itemTitle: String,
@@ -530,8 +585,8 @@ fun ConfirmDeleteDialog(
     elevation: Dp = 3.dp,
 ) = GlassAlert(
     onDismissRequest = onCancel,
-    title = stringResource(R.string.delete_item),
-    message = itemTitle,
+    title = if (itemTitle.isBlank()) stringResource(R.string.delete_item) else "Delete “$itemTitle”?",
+    message = "This can't be undone.",
     initialFocus = 1,
     buttons =
         listOf(

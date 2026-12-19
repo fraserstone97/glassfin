@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -36,8 +35,10 @@ import com.github.damontecres.wholphin.ui.glass.GlassImage
 import com.github.damontecres.wholphin.ui.glass.GlassType
 import com.github.damontecres.wholphin.ui.glass.Lockup
 import com.github.damontecres.wholphin.ui.glass.LockupShape
+import com.github.damontecres.wholphin.ui.glass.PersonPicture
 import com.github.damontecres.wholphin.ui.glass.TileArt
 import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.artSize
 import com.github.damontecres.wholphin.ui.glass.formatRuntime
 import com.github.damontecres.wholphin.ui.glass.glassUrl
 import com.github.damontecres.wholphin.ui.glass.progressBar
@@ -60,11 +61,8 @@ fun EpisodeTile(
     shape: LockupShape = LockupShape.Landscape,
 ) {
     val imageUrlService = LocalImageUrlService.current
-    val density = LocalDensity.current.density
-    val url =
-        remember(item.id) {
-            imageUrlService.glassUrl(item, TileArt.Landscape, (shape.w * 1.1f * density / 2f).toInt(), (shape.h * 1.1f * density / 2f).toInt())
-        }
+    val artSize = shape.artSize(LocalDensity.current.density)
+    val url = remember(item.id, artSize) { imageUrlService.glassUrl(item, TileArt.Landscape, artSize.width, artSize.height) }
     val dto = item.data
     Column(modifier = modifier.width(shape.w.ap)) {
         Lockup(
@@ -75,9 +73,10 @@ fun EpisodeTile(
             reserveCaption = false,
             description = listOfNotNull(dto.indexNumber?.let { "Episode $it" }, item.name).joinToString(", "),
             focusRequester = focusRequester,
+            fill = false,
         ) {
             Box(Modifier.fillMaxSize().progressBar(item.progressFraction())) {
-                GlassImage(url)
+                TileArtOrGrey(url, GlassColors.Placeholder, decodeSize = artSize)
                 if (item.played) WatchedMark(Modifier.align(Alignment.TopEnd).padding(14.ap))
             }
         }
@@ -147,8 +146,8 @@ fun PersonTile(
     focusRequester: FocusRequester? = null,
 ) {
     val shape = LockupShape.Person
-    val density = LocalDensity.current.density
-    val url = remember(person.imageUrl) { person.imageUrl?.sized((shape.w * 1.1f * density / 2f).toInt()) }
+    val artSize = shape.artSize(LocalDensity.current.density)
+    val url = remember(person.imageUrl, artSize) { person.imageUrl?.sized(artSize.width, artSize.height) }
     Lockup(
         shape = shape,
         onClick = onClick,
@@ -161,24 +160,40 @@ fun PersonTile(
         description = listOfNotNull(person.name, person.role).joinToString(", "),
         focusRequester = focusRequester,
         modifier = modifier,
+        fill = false,
     ) {
-        Box(Modifier.fillMaxSize().background(Color(0xFF3A3A3C)), contentAlignment = Alignment.Center) {
-            Icon(
-                painter = rememberVectorPainter(Icons.Filled.Person),
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.35f),
-                modifier = Modifier.size(120.ap),
-            )
-            GlassImage(url)
-        }
+        PersonPicture(name = person.name, url = url, decodeSize = artSize)
     }
 }
 
 /** Adds Jellyfin's resize parameters to a bare image URL. */
-private fun String.sized(px: Int): String {
+private fun String.sized(
+    w: Int,
+    h: Int,
+): String {
     val sep = if (contains('?')) '&' else '?'
-    return "$this${sep}fillWidth=$px&fillHeight=$px&quality=90"
+    return "$this${sep}fillWidth=$w&fillHeight=$h&quality=90"
 }
+
+/**
+ * A tile's picture over [grey] while it loads (so the tile needs no fill of its own), or just the
+ * grey when there's no picture.
+ */
+@Composable
+private fun TileArtOrGrey(
+    url: String?,
+    grey: Color,
+    decodeSize: androidx.compose.ui.unit.IntSize? = null,
+) {
+    if (url != null) {
+        GlassImage(url, placeholder = grey, decodeSize = decodeSize)
+    } else {
+        Box(Modifier.fillMaxSize().background(grey))
+    }
+}
+
+/** The grey under extras and chapter frames until they arrive. */
+private val FrameGrey = Color(0xFF2A2A2C)
 
 /** Bonus Content: an extra (or a group of them) with its title on focus. */
 @Composable
@@ -196,10 +211,11 @@ fun ExtraTile(
         caption = extra.title,
         focusRequester = focusRequester,
         modifier = modifier,
+        fill = false,
     ) {
         val fraction = (extra.playedPercentage / 100.0).toFloat().takeIf { it > 0f && it < 1f }
-        Box(Modifier.fillMaxSize().background(Color(0xFF2A2A2C)).progressBar(fraction)) {
-            GlassImage(extra.imageUrl)
+        Box(Modifier.fillMaxSize().progressBar(fraction)) {
+            TileArtOrGrey(extra.imageUrl, FrameGrey)
             if (extra.isPlayed) WatchedMark(Modifier.align(Alignment.TopEnd).padding(14.ap))
         }
     }
@@ -223,15 +239,15 @@ fun ChapterTile(
         shape = LockupShape.LandscapeSmall,
         onClick = onClick,
         onFocus = onFocus,
-        caption = chapter.name?.takeIf { it.isNotBlank() } ?: time,
+        // An unnamed chapter is "Chapter 3", so its time isn't shown twice.
+        caption = chapter.name?.takeIf { it.isNotBlank() } ?: "Chapter ${chapter.index + 1}",
         subcaption = time,
         captionAlways = true,
         focusRequester = focusRequester,
         modifier = modifier,
+        fill = false,
     ) {
-        Box(Modifier.fillMaxSize().background(Color(0xFF2A2A2C))) {
-            GlassImage(imageUrl)
-        }
+        TileArtOrGrey(imageUrl, FrameGrey)
     }
 }
 
@@ -258,6 +274,8 @@ fun AboutCard(
         description = title,
         focusRequester = focusRequester,
         modifier = modifier,
+        // Its own platter is opaque.
+        fill = false,
     ) { state ->
         Column(
             modifier =
@@ -297,6 +315,8 @@ fun RatingCard(
         reserveCaption = false,
         description = "$label $score",
         modifier = modifier,
+        // Its own platter is opaque.
+        fill = false,
     ) {
         Column(
             modifier =

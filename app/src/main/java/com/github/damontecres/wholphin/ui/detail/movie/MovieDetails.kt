@@ -48,7 +48,7 @@ fun MovieDetails(
 ) {
     val context = LocalContext.current
     LifecycleResumeEffect(Unit) {
-        viewModel.init()
+        viewModel.onResume()
         onPauseOrDispose { }
     }
     val state by viewModel.state.collectAsState()
@@ -130,6 +130,7 @@ fun MovieDetails(
                 trailerOnClick = {
                     TrailerService.onClick(context, it, viewModel::navigateTo)
                 },
+                awaitTrailers = viewModel::awaitTrailers,
                 overviewOnClick = {
                     overviewDialog = ItemDetailsDialogInfo(movie)
                 },

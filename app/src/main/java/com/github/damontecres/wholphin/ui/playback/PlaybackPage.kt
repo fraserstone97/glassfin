@@ -1,55 +1,59 @@
 package com.github.damontecres.wholphin.ui.playback
 
-import com.github.damontecres.wholphin.ui.playback.overlay.playerSubtitle
-import com.github.damontecres.wholphin.ui.glass.glassUrl
-import com.github.damontecres.wholphin.ui.glass.TileArt
-import com.github.damontecres.wholphin.ui.glass.ap
-import androidx.compose.animation.scaleIn
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.layout.ContentScale
@@ -64,6 +68,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.children
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.compose.PlayerSurface
@@ -71,43 +76,47 @@ import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.media3.ui.compose.modifiers.resizeWithContentScale
 import androidx.media3.ui.compose.state.rememberPlayPauseButtonState
 import androidx.media3.ui.compose.state.rememberPresentationState
-import androidx.tv.material3.MaterialTheme
 import com.github.damontecres.wholphin.mpv.MpvPlayer
 import com.github.damontecres.wholphin.preferences.AssPlaybackMode
 import com.github.damontecres.wholphin.preferences.DpadSeekMode
 import com.github.damontecres.wholphin.preferences.PlayerBackend
+import com.github.damontecres.wholphin.preferences.SubtitlePreferences
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.preferences.skipBackOnResume
-import com.github.damontecres.wholphin.ui.AppColors
 import com.github.damontecres.wholphin.ui.AspectRatios
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
 import com.github.damontecres.wholphin.ui.components.BasicDialog
 import com.github.damontecres.wholphin.ui.components.ErrorMessage
 import com.github.damontecres.wholphin.ui.components.LoadingPage
+import com.github.damontecres.wholphin.ui.glass.GlassDebug
+import com.github.damontecres.wholphin.ui.glass.GlassSpinner
+import com.github.damontecres.wholphin.ui.glass.TileArt
+import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.glassUrl
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.playback.overlay.DpadSeekOverlay
-import com.github.damontecres.wholphin.ui.playback.overlay.PauseIndicator
 import com.github.damontecres.wholphin.ui.playback.overlay.PlaybackAction
 import com.github.damontecres.wholphin.ui.playback.overlay.PlaybackOverlay
-import com.github.damontecres.wholphin.ui.playback.overlay.SkipIndicator
 import com.github.damontecres.wholphin.ui.playback.overlay.SkipSegmentButton
+import com.github.damontecres.wholphin.ui.playback.overlay.playerSubtitle
 import com.github.damontecres.wholphin.ui.playback.overlay.rememberSeekBarState
 import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.applyTo
 import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.calculateEdgeSize
 import com.github.damontecres.wholphin.ui.tryRequestFocus
 import com.github.damontecres.wholphin.util.ExceptionHandler
-import com.github.damontecres.wholphin.util.audio.InAppStereoMix
 import com.github.damontecres.wholphin.util.LoadingState
 import com.github.damontecres.wholphin.util.Media3SubtitleOverride
+import com.github.damontecres.wholphin.util.audio.AudioSync
+import com.github.damontecres.wholphin.util.audio.InAppStereoMix
 import io.github.peerless2012.ass.media.widget.AssSubtitleView
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import org.jellyfin.sdk.model.api.MediaStreamType
 import org.jellyfin.sdk.model.extensions.ticks
 import timber.log.Timber
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * The actual playback page which shows media & playback controls
@@ -187,7 +196,8 @@ fun PlaybackPageContent(
         )
     }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
-    LaunchedEffect(playbackSpeed) { player.setPlaybackSpeed(playbackSpeed) }
+    // Keyed on the player too, so a new player (an MPV fallback, a backend switch) gets the speed
+    LaunchedEffect(player, playbackSpeed) { player.setPlaybackSpeed(playbackSpeed) }
 
     LaunchedEffect(state.currentPlayback?.subtitleDelay) {
         (player as? MpvPlayer)?.subtitleDelay =
@@ -199,9 +209,8 @@ fun PlaybackPageContent(
     var showBuffering by remember { mutableStateOf(false) }
     LaunchedEffect(playbackState) {
         if (playbackState == PlayerState.BUFFERING) {
-            // Delay before showing the loading indicator
-            // So if buffering is quick, the UI won't flash
-            delay(250)
+            // Delay before showing the loading indicator, so a quick seek shows nothing
+            delay(500)
             showBuffering = true
         } else {
             showBuffering = false
@@ -219,6 +228,9 @@ fun PlaybackPageContent(
     val controllerViewState = remember { viewModel.controllerViewState }
 
     var skipIndicatorDuration by remember { mutableLongStateOf(0L) }
+    // Read where only "skipping or not" matters, so a hold moving the amount on every key repeat
+    // doesn't recompose the page
+    val skipping by remember { derivedStateOf { skipIndicatorDuration != 0L } }
     LaunchedEffect(controllerViewState.controlsVisible) {
         // If controller shows/hides, immediately cancel the skip indicator
         skipIndicatorDuration = 0L
@@ -248,8 +260,10 @@ fun PlaybackPageContent(
             )
         seekBarState.onValueChange(skipPosition)
     }
+    // Made again for a new player (an MPV fallback, a backend switch) and when Up Next comes or goes,
+    // so keys never act on a released player
     val keyHandler =
-        remember(preferences) {
+        remember(player, preferences, state.nextUp == null) {
             PlaybackKeyHandler(
                 player = player,
                 controlsEnabled = state.nextUp == null,
@@ -276,11 +290,45 @@ fun PlaybackPageContent(
                 onSeekToNext = viewModel::playNextUp,
                 onPSeekToPrevious = viewModel::playPrevious,
                 onSkipBack = viewModel::skipBackWithSubtitles,
+                // While a skip key is held, the mini transport follows where the hold will land
+                onHoldSeekTarget = { skipPosition = it },
             )
         }
 
+    // Debug log for the TV checks: each seek, and how long until its first frame is on screen
+    DisposableEffect(player) {
+        val listener =
+            object : Player.Listener {
+                var seekAt = 0L
+                var seeks = 0
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        seekAt = SystemClock.uptimeMillis()
+                        seeks++
+                        Timber.d("Seek to %d ms", newPosition.positionMs)
+                    }
+                }
+
+                override fun onRenderedFirstFrame() {
+                    if (seeks > 0) {
+                        Timber.d("Seek: first frame %d ms after the last seek (%d seeks)", SystemClock.uptimeMillis() - seekAt, seeks)
+                        seeks = 0
+                    }
+                }
+            }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+
     // Glassfin: tvOS's "Enhance Dialogue" for surround sound the app mixes to stereo
     var enhanceDialogue by remember { mutableStateOf(InAppStereoMix.enhanceDialogue) }
+    // Glassfin: this show's Audio Sync (set as each item starts, so read it again when the item changes)
+    var audioSyncMs by remember(state.currentPlayback?.item?.id) { mutableStateOf(AudioSync.offsetMs) }
     val onPlaybackActionClick: (PlaybackAction) -> Unit = {
         when (it) {
             is PlaybackAction.PlaybackSpeed -> {
@@ -338,26 +386,98 @@ fun PlaybackPageContent(
                 enhanceDialogue = it.on
                 viewModel.setEnhanceDialogue(it.on)
             }
+
+            is PlaybackAction.SetAudioSync -> {
+                audioSyncMs = it.ms
+                viewModel.setAudioSync(it.ms)
+            }
+        }
+    }
+
+    // Glassfin: Back from playback, when nothing else wants it, stops the sound at once (as on tvOS)
+    // and then leaves; the player is released once the page has gone. Composed before the page's
+    // other Back handlers so they all come first. When playback is the only page (started from a
+    // channel), Back is left to the system, which leaves the app.
+    val exiting = remember { booleanArrayOf(false) }
+    BackHandler(enabled = viewModel.navigationManager.backStack.size > 1) {
+        if (!exiting[0]) {
+            exiting[0] = true
+            player.pause()
+        }
+        viewModel.navigationManager.goBack()
+    }
+
+    // Glassfin: as on tvOS, the controls come up when playback pauses and stay up until Back or
+    // Play. A pause made while buffering counts once the player is ready. A seek while paused
+    // passes through buffering and stays paused: the controls neither start timing out nor come
+    // back up after Back hid them (a skip or hold then shows only the mini transport).
+    LaunchedEffect(playPauseState.showPlay, playbackState) {
+        val wasPinned = controllerViewState.pinned
+        val paused =
+            playPauseState.showPlay &&
+                (playbackState == PlayerState.READY || (wasPinned && playbackState == PlayerState.BUFFERING))
+        controllerViewState.pinned = paused
+        if (paused && !wasPinned) {
+            if (!exiting[0] && state.nextUp == null && subtitleSearchState.status == SubtitleSearchStatus.Inactive) {
+                controllerViewState.showControls()
+            }
+        } else if (!paused && wasPinned && controllerViewState.controlsVisible) {
+            controllerViewState.pulseControls()
         }
     }
 
     val showSegment =
         state.currentSegment?.interacted == false &&
-            state.nextUp == null && !controllerViewState.controlsVisible && skipIndicatorDuration == 0L
+            state.nextUp == null && !controllerViewState.controlsVisible && !skipping
     BackHandler(showSegment) {
         viewModel.updateSegment(state.currentSegment?.segment?.id, true)
+    }
+
+    // Glassfin: the trickplay seek bar's pictures cover where subtitles go, so they wait for it
+    // (skip-back subtitles still show); the glass mini transport leaves them showing above it
+    val trickplaySeeking = skipping && prefs.dpadSeekMode == DpadSeekMode.SEEKBAR_TRICKPLAY
+    // Glassfin: subtitles rise out of the way of the controls and of a skip's transport, as on
+    // tvOS, without being resized or laid out again
+    val liftSubtitles =
+        controllerViewState.controlsVisible || (skipping && (!trickplaySeeking || state.catchUpSubtitles))
+    val subtitleLift = remember { Animatable(0f) }
+    LaunchedEffect(liftSubtitles) {
+        subtitleLift.animateTo(if (liftSubtitles) 1f else 0f, tween(300, easing = FastOutSlowInEasing))
+    }
+    // The scrub bar's focus, so subtitles can make way for its preview picture
+    val seekBarInteractionSource = remember { MutableInteractionSource() }
+    val seekBarFocused by seekBarInteractionSource.collectIsFocusedAsState()
+
+    // Glassfin: Up Next shrinks the picture to the top of the screen by scaling it, so the video
+    // plane and the subtitles inside keep their size and nothing is laid out again; the panel rises
+    // into the space below. With the "upnextscale" debug switch off, the picture is resized once
+    // instead, under the panel's fade.
+    val upNext = state.nextUp != null
+    val scaleForUpNext = !GlassDebug.skip("upnextscale")
+    val upNextScale = remember { Animatable(1f) }
+    LaunchedEffect(upNext) {
+        upNextScale.animateTo(if (upNext) UP_NEXT_SCALE else 1f, tween(400, easing = FastOutSlowInEasing))
     }
 
     Box(
         modifier
             .background(Color.Black),
     ) {
-        val playerSize by animateFloatAsState(if (state.nextUp == null) 1f else .6f)
         Box(
             modifier =
                 Modifier
-                    .fillMaxSize(playerSize)
-                    .align(Alignment.TopCenter)
+                    .then(
+                        if (scaleForUpNext) {
+                            Modifier.fillMaxSize().graphicsLayer {
+                                val s = upNextScale.value
+                                scaleX = s
+                                scaleY = s
+                                transformOrigin = TransformOrigin(0.5f, 0f)
+                            }
+                        } else {
+                            Modifier.fillMaxSize(if (upNext) UP_NEXT_SCALE else 1f)
+                        },
+                    ).align(Alignment.TopCenter)
                     .onKeyEvent(keyHandler::onKeyEvent)
                     .focusRequester(focusRequester)
                     .focusable(),
@@ -380,26 +500,29 @@ fun PlaybackPageContent(
                     LoadingPage(focusEnabled = false)
                 }
             } else {
+                // Glassfin: as on tvOS, only the spinner over the paused picture, with no dimming;
+                // only the spinner fades, so the fade needs no full-screen layer
                 AnimatedVisibility(
                     visible = showBuffering,
-                    enter = fadeIn(tween(easing = LinearEasing)),
-                    exit = fadeOut(tween(easing = LinearEasing)),
+                    enter = EnterTransition.None,
+                    exit = ExitTransition.None,
                     modifier = Modifier.matchParentSize(),
                 ) {
-                    LoadingPage(
-                        focusEnabled = false,
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .background(AppColors.TransparentBlack25),
-                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        GlassSpinner(
+                            Modifier.animateEnterExit(
+                                enter = fadeIn(tween(200)),
+                                exit = fadeOut(tween(150)),
+                            ),
+                        )
+                    }
                 }
             }
 
             AnimatedVisibility(
                 visible =
                     !controllerViewState.controlsVisible &&
-                        skipIndicatorDuration != 0L &&
+                        skipping &&
                         prefs.dpadSeekMode == DpadSeekMode.SEEKBAR_TRICKPLAY,
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut() + slideOutVertically { it },
@@ -427,57 +550,21 @@ fun PlaybackPageContent(
                 }
             }
 
-            // If D-pad skipping, show the amount skipped in an animation
-            if (!controllerViewState.controlsVisible && skipIndicatorDuration != 0L &&
+            // Glassfin: a skip with the controls hidden shows the glass mini transport: the bar and
+            // its times (none in the "None" mode) and a disc with the seconds skipped
+            if (!controllerViewState.controlsVisible && skipping &&
                 prefs.dpadSeekMode != DpadSeekMode.SEEKBAR_TRICKPLAY
             ) {
-                // Skip time mode: show seek distance indicator
-                SkipIndicator(
-                    durationMs = skipIndicatorDuration,
-                    onFinish = {
-                        skipIndicatorDuration = 0L
-                    },
-                    modifier =
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 70.dp),
-                )
-                // Show a small progress bar along the bottom of the screen
-                if (prefs.dpadSeekMode == DpadSeekMode.SEEKBAR_MINIMAL) {
-                    val percent = skipPosition.toFloat() / player.duration.toFloat()
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.BottomCenter),
-                        ) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .align(Alignment.BottomStart)
-                                        .background(MaterialTheme.colorScheme.border)
-                                        .clip(RectangleShape)
-                                        .height(3.dp)
-                                        .fillMaxWidth(percent),
-                            )
-                        }
-                    }
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    GlassMiniTransport(
+                        skipMs = { skipIndicatorDuration },
+                        positionMs = { skipPosition },
+                        durationMs = player.duration.coerceAtLeast(0L),
+                        showBar = prefs.dpadSeekMode == DpadSeekMode.SEEKBAR_MINIMAL,
+                        onFinish = { skipIndicatorDuration = 0L },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
-            }
-
-            val controlsVisible =
-                remember(controllerViewState.controlsVisible, playbackDialog, subtitleSearchState) {
-                    controllerViewState.controlsVisible ||
-                        playbackDialog != null ||
-                        subtitleSearchState.status != SubtitleSearchStatus.Inactive
-                }
-            if (!controlsVisible && skipIndicatorDuration == 0L) {
-                PauseIndicator(
-                    player = player,
-                    modifier =
-                        Modifier
-                            .align(Alignment.Center),
-                )
             }
 
             // The playback controls
@@ -511,9 +598,9 @@ fun PlaybackPageContent(
                 currentSegment = state.currentSegment?.segment,
                 showClock = preferences.appPreferences.interfacePreferences.showClock,
                 analyticsState = state.analyticsState,
+                seekBarInteractionSource = seekBarInteractionSource,
             )
 
-            var subtitleStyleAppliedForHdr by remember { mutableStateOf(state.currentMediaInfo.videoStream?.hdr == true) }
             val subtitleSettings =
                 remember(state.currentMediaInfo) {
                     Timber.v("subtitle choice: ${state.currentMediaInfo.videoStream?.hdr}")
@@ -529,92 +616,121 @@ fun PlaybackPageContent(
                 remember(subtitleSettings) { subtitleSettings.imageSubtitleOpacity / 100f }
 
             // Subtitles
-            val subtitleMaxSize by animateFloatAsState(if (controllerViewState.controlsVisible) .7f else 1f)
             val isImageSubtitles =
                 remember(state.subtitleCues) { state.subtitleCues.firstOrNull()?.bitmap != null }
-
-            // Reset cueCount when density changes to force re-applying subtitle style
-            var cueCount by remember(density) { mutableIntStateOf(0) }
+            val hasTextCues =
+                remember(state.subtitleCues) { state.subtitleCues.any { it.bitmap == null } }
+            val useLibAss =
+                playerInstance.assHandler != null && prefs.overrides.assPlaybackMode == AssPlaybackMode.ASS_LIBASS
+            // Text lines rise by their bottom margin, which moves only lines placed at the bottom
+            // (dialogue), as tvOS does. Picture subtitles and libass's overlay can only move as a
+            // whole, so the view itself moves while they're what's showing.
+            val liftWholeView = !hasTextCues && (isImageSubtitles || useLibAss)
+            val liftText by rememberUpdatedState(!liftWholeView)
 
             val subtitleVisible =
                 (
-                    // Glassfin: skip-back subtitles show straight away, under the skip indicator
+                    // Glassfin: skip-back subtitles show straight away, with the skip indicator
                     state.catchUpSubtitles ||
-                        (skipIndicatorDuration == 0L && state.currentPlayback?.subtitleIndexEnabled == true)
+                        (!trickplaySeeking && state.currentPlayback?.subtitleIndexEnabled == true)
                 ) &&
-                    !presentationState.coverSurface
+                    !presentationState.coverSurface &&
+                    // Glassfin: tvOS's seek preview is never covered by captions
+                    !seekBarFocused
 
-            AndroidView(
-                factory = { context ->
-                    SubtitleView(context).apply {
-                        subtitleSettings.applyTo(this)
-                        playerInstance.assHandler?.let { assHandler ->
-                            if (prefs.overrides.assPlaybackMode == AssPlaybackMode.ASS_LIBASS) {
-                                Timber.v("Adding AssSubtitleView")
-                                addView(
-                                    AssSubtitleView(context, assHandler).apply {
-                                        layoutParams =
-                                            FrameLayout
-                                                .LayoutParams(
-                                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ).apply { gravity = Gravity.CENTER }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                },
-                update = { subtitleView ->
-                    if (subtitleStyleAppliedForHdr != state.currentMediaInfo.videoStream?.hdr) {
-                        // If the media has switched between SDR & HDR, reapply subtitle settings
-                        Timber.v("Switching SDR/HDR, reapplying subtitle style")
-                        subtitleSettings.applyTo(subtitleView)
-                    }
-                    subtitleView.setCues(state.subtitleCues)
-                    if (state.subtitleCues.size > cueCount) {
-                        Timber.i("Applying subtitle style to SubtitleView")
-                        // The output creates a painter for each cue, so need to apply the changes when the number of cues increases
-                        Media3SubtitleOverride(subtitleSettings.calculateEdgeSize(density))
-                            .apply(subtitleView)
-                        cueCount = state.subtitleCues.size
-                    }
-                    subtitleView.children.firstOrNull { it is AssSubtitleView }?.let {
-                        (it as? AssSubtitleView)?.apply {
-                            val resized =
-                                layoutParams.let { it.width != playerSurfaceSize.width || it.height != playerSurfaceSize.height }
-
-                            if (resized && playerSurfaceSize.width > 0 && playerSurfaceSize.height > 0) {
-                                Timber.v("Resizing AssSubtitleView: %s", playerSurfaceSize)
-                                layoutParams =
-                                    FrameLayout
-                                        .LayoutParams(
-                                            playerSurfaceSize.width,
-                                            playerSurfaceSize.height,
-                                        ).apply { gravity = Gravity.CENTER }
-                            }
-                        }
-                    }
-                },
-                onReset = {
-                    it.setCues(null)
-                },
-                modifier =
-                    Modifier
-                        .fillMaxSize(subtitleMaxSize)
-                        .align(Alignment.TopCenter)
-                        .background(Color.Transparent)
-                        .graphicsLayer {
-                            alpha =
-                                if (!subtitleVisible) {
-                                    0f
-                                } else if (isImageSubtitles) {
-                                    subtitleImageOpacity
-                                } else {
-                                    1f
+            // Made again for a new player, so libass draws for the player that's playing
+            key(playerInstance) {
+                // Plain holders: the view the factory made, the style last applied to it and the
+                // cue count, none of which should cause another pass when they change
+                val subtitleViewHolder = remember { arrayOfNulls<SubtitleView>(1) }
+                val appliedStyle = remember { arrayOfNulls<SubtitlePreferences>(1) }
+                // Reset when the density changes, to force re-applying the subtitle style
+                val cueCount = remember(density) { intArrayOf(0) }
+                LaunchedEffect(subtitleSettings) {
+                    val base = subtitleSettings.margin / 100f
+                    snapshotFlow { if (liftText) subtitleLift.value else 0f }
+                        .collect { subtitleViewHolder[0]?.setBottomPaddingFraction(base + SUBTITLE_LIFT * it) }
+                }
+                AndroidView(
+                    factory = { context ->
+                        SubtitleView(context).apply {
+                            subtitleViewHolder[0] = this
+                            subtitleSettings.applyTo(this)
+                            playerInstance.assHandler?.let { assHandler ->
+                                if (prefs.overrides.assPlaybackMode == AssPlaybackMode.ASS_LIBASS) {
+                                    Timber.v("Adding AssSubtitleView")
+                                    addView(
+                                        AssSubtitleView(context, assHandler).apply {
+                                            layoutParams =
+                                                FrameLayout
+                                                    .LayoutParams(
+                                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ).apply { gravity = Gravity.CENTER }
+                                        },
+                                    )
                                 }
-                        },
-            )
+                            }
+                        }
+                    },
+                    update = { subtitleView ->
+                        if (appliedStyle[0] !== subtitleSettings) {
+                            // A new item can bring a different style (separate HDR style)
+                            Timber.v("Applying subtitle style")
+                            subtitleSettings.applyTo(subtitleView)
+                            Media3SubtitleOverride(subtitleSettings.calculateEdgeSize(density))
+                                .apply(subtitleView)
+                            appliedStyle[0] = subtitleSettings
+                        }
+                        subtitleView.setCues(state.subtitleCues)
+                        if (state.subtitleCues.size > cueCount[0]) {
+                            Timber.i("Applying subtitle style to SubtitleView")
+                            // The output creates a painter for each cue, so need to apply the changes when the number of cues increases
+                            Media3SubtitleOverride(subtitleSettings.calculateEdgeSize(density))
+                                .apply(subtitleView)
+                            cueCount[0] = state.subtitleCues.size
+                        }
+                        subtitleView.children.firstOrNull { it is AssSubtitleView }?.let {
+                            (it as? AssSubtitleView)?.apply {
+                                val resized =
+                                    layoutParams.let { it.width != playerSurfaceSize.width || it.height != playerSurfaceSize.height }
+
+                                if (resized && playerSurfaceSize.width > 0 && playerSurfaceSize.height > 0) {
+                                    Timber.v("Resizing AssSubtitleView: %s", playerSurfaceSize)
+                                    layoutParams =
+                                        FrameLayout
+                                            .LayoutParams(
+                                                playerSurfaceSize.width,
+                                                playerSurfaceSize.height,
+                                            ).apply { gravity = Gravity.CENTER }
+                                }
+                            }
+                        }
+                    },
+                    onReset = {
+                        it.setCues(null)
+                    },
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Transparent)
+                            .graphicsLayer {
+                                // Each draw takes the alpha itself: cues don't overlap, so no
+                                // off-screen pass for picture subtitles below full opacity
+                                compositingStrategy = CompositingStrategy.ModulateAlpha
+                                alpha =
+                                    if (!subtitleVisible) {
+                                        0f
+                                    } else if (isImageSubtitles) {
+                                        subtitleImageOpacity
+                                    } else {
+                                        1f
+                                    }
+                                translationY =
+                                    if (liftWholeView) -subtitleLift.value * SUBTITLE_LIFT * size.height else 0f
+                            },
+                )
+            }
         }
 
         // Ask to skip intros, etc button
@@ -654,8 +770,13 @@ fun PlaybackPageContent(
                 viewModel.navigationManager.goBack()
             }
         }
+        // Glassfin: the panel fades in and rises a little into the space under the picture
         AnimatedVisibility(
-            state.nextUp != null,
+            upNext,
+            enter =
+                fadeIn(tween(300)) +
+                    slideInVertically(tween(400, easing = FastOutSlowInEasing)) { it / 4 },
+            exit = fadeOut(tween(200)),
             modifier =
                 Modifier
                     .align(Alignment.BottomCenter),
@@ -710,7 +831,7 @@ fun PlaybackPageContent(
                     runtime = it.data.runTimeTicks?.ticks,
                     modifier =
                         Modifier
-                            .fillMaxHeight(1 - playerSize)
+                            .fillMaxHeight(1f - UP_NEXT_SCALE)
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter),
                 )
@@ -791,6 +912,8 @@ fun PlaybackPageContent(
                                 }?.channels ?: 0
                             viewModel.stereoMixActive && channels > 2
                         },
+                    audioSyncMs = audioSyncMs,
+                    audioSyncFor = state.currentPlayback?.item?.data?.seriesName,
                 ),
             onDismissRequest = {
                 playbackDialog =
@@ -798,7 +921,10 @@ fun PlaybackPageContent(
                         // Go back to settings dialog
                         PlaybackDialogType.PLAYBACK_SPEED,
                         PlaybackDialogType.VIDEO_SCALE,
+                        PlaybackDialogType.BITRATE,
                         -> PlaybackDialogType.SETTINGS
+
+                        PlaybackDialogType.AUDIO_SYNC -> PlaybackDialogType.AUDIO
 
                         else -> null
                     }
@@ -823,3 +949,9 @@ fun PlaybackPageContent(
         )
     }
 }
+
+/** Up Next scales the picture to this much of the screen; the panel fills the rest below it. */
+private const val UP_NEXT_SCALE = 0.6f
+
+/** How far subtitles rise while the controls show, as a fraction of the picture's height. */
+private const val SUBTITLE_LIFT = 0.30f

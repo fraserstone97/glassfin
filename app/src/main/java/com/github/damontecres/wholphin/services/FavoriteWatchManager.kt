@@ -24,22 +24,31 @@ class FavoriteWatchManager
             played: Boolean,
         ): UserItemDataDto {
             datePlayedService.invalidate(itemId)
-            return if (played) {
-                api.playStateApi.markPlayedItem(itemId).content
-            } else {
-                api.playStateApi.markUnplayedItem(itemId).content
-            }
+            val result =
+                if (played) {
+                    api.playStateApi.markPlayedItem(itemId).content
+                } else {
+                    api.playStateApi.markUnplayedItem(itemId).content
+                }
+            // Counted again now the server has it, in case Home refreshed while the call was out
+            datePlayedService.markWatchedChanged()
+            return result
         }
 
         suspend fun setFavorite(
             itemId: UUID,
             favorite: Boolean,
-        ): UserItemDataDto =
-            if (favorite) {
-                api.userLibraryApi.markFavoriteItem(itemId).content
-            } else {
-                api.userLibraryApi.unmarkFavoriteItem(itemId).content
-            }
+        ): UserItemDataDto {
+            val result =
+                if (favorite) {
+                    api.userLibraryApi.markFavoriteItem(itemId).content
+                } else {
+                    api.userLibraryApi.unmarkFavoriteItem(itemId).content
+                }
+            // Home's favourites rows need fetching again
+            datePlayedService.markFavoriteChanged()
+            return result
+        }
 
         suspend fun removeContinueWatching(item: BaseItem) {
         }

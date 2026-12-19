@@ -30,6 +30,7 @@ import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.session.MediaSession
+import com.github.damontecres.wholphin.BuildConfig
 import com.github.damontecres.wholphin.mpv.MpvPlayer
 import com.github.damontecres.wholphin.preferences.AppPreferences
 import com.github.damontecres.wholphin.preferences.AssPlaybackMode
@@ -46,6 +47,8 @@ import com.github.damontecres.wholphin.util.DolbyVisionProfile7Filter
 import com.github.damontecres.wholphin.util.Hdr10PlusMaskingFilter
 import com.github.damontecres.wholphin.util.HlsCopyOnlyDataSource
 import com.github.damontecres.wholphin.util.WholphinDispatchers
+import com.github.damontecres.wholphin.util.audio.AudioSync
+import com.github.damontecres.wholphin.util.audio.AudioSyncSink
 import com.github.damontecres.wholphin.util.audio.GlassfinMixAudioSink
 import com.github.damontecres.wholphin.util.audio.InAppStereoMix
 import com.github.damontecres.wholphin.util.audio.MpvStereoMix
@@ -60,6 +63,7 @@ import io.github.peerless2012.ass.media.type.AssRenderType
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
+import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -75,9 +79,17 @@ class PlayerFactory
         @param:AuthOkHttpClient private val authOkHttpClient: OkHttpClient,
         private val deviceProfileService: DeviceProfileService,
     ) {
+        // Held weakly, so a player that has been released, with its renderers and audio sinks,
+        // can be freed before the next playback starts
         @Volatile
-        var currentPlayer: Player? = null
-            private set
+        private var currentPlayerRef: WeakReference<Player>? = null
+
+        /** The last video player made here, while something else still holds it */
+        var currentPlayer: Player?
+            get() = currentPlayerRef?.get()
+            private set(value) {
+                currentPlayerRef = value?.let { WeakReference(it) }
+            }
 
         suspend fun createVideoPlayer(
             backend: PlayerBackend,
@@ -86,9 +98,10 @@ class PlayerFactory
             val prefs = appPreferences.playbackPreferences
             InAppStereoMix.enhanceDialogue = !prefs.overrides.plainStereoMix
             withContext(WholphinDispatchers.Main) {
-                if (currentPlayer?.isReleased == false) {
+                val previous = currentPlayer
+                if (previous?.isReleased == false) {
                     Timber.w("Player was not released before trying to create a new one!")
-                    currentPlayer?.release()
+                    previous.release()
                 }
             }
             var assHandler: AssHandler? = null
@@ -106,19 +119,22 @@ class PlayerFactory
                             } else {
                                 MpvStereoMix.detach()
                             }
+                            AudioSync.attachMpv()
                         }
                     }
 
                     PlayerBackend.EXO_PLAYER,
                     PlayerBackend.UNRECOGNIZED,
                     -> {
+                        AudioSync.detachMpv()
                         val extensions = prefs.overrides.mediaExtensionsEnabled
                         val useLibAss =
                             prefs.overrides.assPlaybackMode == AssPlaybackMode.ASS_LIBASS
                         val decodeAv1 = prefs.overrides.decodeAv1
+                        // Glassfin: the Dolby Vision settings are stored with the experimental
+                        // ones but apply whether or not Experimental Settings is on
                         val preferDolbyVision =
-                            appPreferences.experimentalPreferences
-                                .get { preferDolbyVisionOverHdr10Plus } ?: false
+                            appPreferences.experimentalPreferences.preferDolbyVisionOverHdr10Plus
                         val convertDolbyVisionProfile7 =
                             DolbyVisionProfile7Conversion.isWanted(
                                 appPreferences.experimentalPreferences,
@@ -185,7 +201,7 @@ class PlayerFactory
                         val disableAudioOffload =
                             appPreferences.experimentalPreferences.get { disableAudioOffload } ?: false
                         val tunneling =
-                            appPreferences.experimentalPreferences.get { videoTunnelingEnabled }
+                            videoTunneling(appPreferences.experimentalPreferences.get { videoTunnelingEnabled })
                         val trackSelector =
                             createTrackSelector(
                                 tunneling = tunneling,
@@ -347,6 +363,31 @@ private object NormalSpeedBufferSize : DefaultAudioTrackBufferSizeProvider(Defau
     ): Int = super.getBufferSizeInBytes(minBufferSizeInBytes, encoding, outputMode, pcmFrameSize, sampleRate, bitrate, 1.0)
 }
 
+private const val GLASSFIN_FLAVOR = "glassfin"
+
+/**
+ * Glassfin: whether the track selector may tunnel video, given the stored setting. This build
+ * keeps tunneling off whatever is stored. Tunneled video is timed against the audio hardware's
+ * own clock, which Audio Sync cannot shift, so a show's lip-sync correction, including a change
+ * made during playback, would stop applying without any sign.
+ */
+internal fun videoTunneling(
+    stored: Boolean?,
+    flavor: String = BuildConfig.FLAVOR,
+): Boolean? = if (flavor == GLASSFIN_FLAVOR) false else stored
+
+/**
+ * Glassfin: the extension renderer mode used for video. "Prefer" is there for the FFmpeg audio
+ * decoders; for video it would put software AV1 ahead of the TV's hardware decoder, so video
+ * treats it as "On" and software decoding is only ever a fallback.
+ */
+internal fun videoExtensionMode(extensionRendererMode: Int): Int =
+    if (extensionRendererMode == DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER) {
+        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+    } else {
+        extensionRendererMode
+    }
+
 // Code is adapted from https://github.com/androidx/media/blob/release/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/DefaultRenderersFactory.java#L436
 class WholphinRenderersFactory(
     context: Context,
@@ -364,7 +405,8 @@ class WholphinRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioOutputPlaybackParams: Boolean,
     ): AudioSink? {
-        if (!stereoMix) return super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
+        // Glassfin: Audio Sync (a show's own lip-sync correction) wraps whichever sink plays
+        if (!stereoMix) return super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)?.let { AudioSyncSink(it) }
         val sink =
             DefaultAudioSink
                 .Builder(context)
@@ -373,7 +415,7 @@ class WholphinRenderersFactory(
                 .setEnableAudioOutputPlaybackParameters(true)
                 .setAudioTrackBufferSizeProvider(NormalSpeedBufferSize)
                 .build()
-        return GlassfinMixAudioSink(sink, enabled = true)
+        return AudioSyncSink(GlassfinMixAudioSink(sink, enabled = true))
     }
 
     override fun buildAudioRenderers(
@@ -415,8 +457,8 @@ class WholphinRenderersFactory(
         allowedVideoJoiningTimeMs: Long,
         out: ArrayList<Renderer>,
     ) {
-        // The conversion goes first: it may shorten the access unit, and the masking then only
-        // has to walk what is left of it
+        // The conversion goes first, so the masking sees the access unit as the decoder will
+        // receive it
         val bitstreamFilters =
             buildList<BitstreamFilter> {
                 if (convertDolbyVisionProfile7) add(DolbyVisionProfile7Filter())
@@ -449,11 +491,13 @@ class WholphinRenderersFactory(
         // Glassfin: streamed Dolby Vision is relabelled from the media item's hint, see DolbyVisionHint
         out.add(DolbyVisionHintVideoRenderer(videoRendererBuilder, context, convertDolbyVisionProfile7))
 
-        if (extensionRendererMode == EXTENSION_RENDERER_MODE_OFF) {
+        // Glassfin: the hardware decoder always comes first, see videoExtensionMode
+        val videoMode = videoExtensionMode(extensionRendererMode)
+        if (videoMode == EXTENSION_RENDERER_MODE_OFF) {
             return
         }
         var extensionRendererIndex = out.size
-        if (extensionRendererMode == EXTENSION_RENDERER_MODE_PREFER) {
+        if (videoMode == EXTENSION_RENDERER_MODE_PREFER) {
             extensionRendererIndex--
         }
 

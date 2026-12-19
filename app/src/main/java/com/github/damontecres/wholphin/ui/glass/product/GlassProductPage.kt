@@ -47,11 +47,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.data.model.BaseItem
+import com.github.damontecres.wholphin.data.model.Trailer
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
+import com.github.damontecres.wholphin.ui.components.TrailerDialog
+import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
+import com.github.damontecres.wholphin.ui.glass.GlassIcons
 import com.github.damontecres.wholphin.ui.glass.GlassColors
 import com.github.damontecres.wholphin.ui.glass.GlassImage
 import com.github.damontecres.wholphin.ui.glass.GlassLayout
@@ -75,6 +80,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
@@ -107,6 +113,40 @@ class ProductSection(
 )
 
 /**
+ * Each section's focus requesters, kept by key. A section list rebuilt when a shelf arrives then
+ * hands the shelves the same requesters, so their focus wiring and restore points stay put.
+ */
+@Stable
+class SectionFocus {
+    private val requesters = HashMap<String, Pair<FocusRequester, FocusRequester>>()
+
+    /** The section's own requester and the one hung on its last-focused tile. */
+    fun of(key: String): Pair<FocusRequester, FocusRequester> = requesters.getOrPut(key) { FocusRequester() to FocusRequester() }
+
+    /** A [ProductSection] using this key's requesters ([tileFocus] replaces the tile one). */
+    fun section(
+        key: String,
+        focusCentrePx: Int,
+        tileFocus: FocusRequester? = null,
+        restoreFocus: (() -> Boolean)? = null,
+        content: @Composable (Modifier) -> Unit,
+    ): ProductSection {
+        val (own, tile) = of(key)
+        return ProductSection(
+            key = key,
+            focusRequester = own,
+            focusCentrePx = focusCentrePx,
+            tileFocus = tileFocus ?: tile,
+            restoreFocus = restoreFocus,
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun rememberSectionFocus(): SectionFocus = remember { SectionFocus() }
+
+/**
  * The page frame: art behind, the hero and [sections] in a column that scrolls by itself.
  * [playFocus] gets focus when the page opens (or focus goes back to the section last used).
  */
@@ -129,7 +169,8 @@ fun GlassProductPage(
 ) {
     val px = LocalDensity.current.density / 2f
     val scope = rememberCoroutineScope()
-    val tops = remember(sections.size) { IntArray(sections.size) }
+    // Each section's top in the column, by key (filled in as the sections are placed).
+    val tops = remember { HashMap<String, Int>() }
     // The section focus was last in, by key: shelves load one by one and can come and go when
     // the page reloads on return, so an index would drift.
     var lastKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -140,12 +181,13 @@ fun GlassProductPage(
     }
 
     fun targetFor(i: Int): Int {
+        val list = currentSections
         val first = firstSectionTopPx?.let { ((heroHeightPx - it) * px).roundToInt() } ?: 0
         if (i == 0) return first
         // The last section shows the bottom of the page (Information under it).
-        if (i == sections.lastIndex) return Int.MAX_VALUE / 2
-        val s = sections[i]
-        val centre = tops[i] + s.focusCentrePx * px
+        if (i == list.lastIndex) return Int.MAX_VALUE / 2
+        val s = list[i]
+        val centre = (tops[s.key] ?: 0) + s.focusCentrePx * px
         return (centre - GlassLayout.FOCUS_CENTRE_Y * px).roundToInt().coerceAtLeast(first)
     }
 
@@ -172,6 +214,21 @@ fun GlassProductPage(
         }
     }
 
+    // A shelf that arrives (or goes) above the section in use moves it down the page: once the
+    // page has been laid out again, scroll that section back to where it was.
+    val keys = remember(sections) { sections.map { it.key } }
+    val keysBefore = remember { arrayOf(keys) }
+    LaunchedEffect(keys) {
+        val before = keysBefore[0]
+        keysBefore[0] = keys
+        val k = lastKey ?: return@LaunchedEffect
+        val i = keys.indexOf(k)
+        if (i >= 0 && before.indexOf(k) >= 0 && i != before.indexOf(k)) {
+            withFrameNanos { }
+            scrollTo(targetFor(i))
+        }
+    }
+
     Box(
         modifier =
             modifier
@@ -194,22 +251,27 @@ fun GlassProductPage(
                         }
                     },
             )
-            sections.forEachIndexed { i, section ->
+            sections.forEach { section ->
                 androidx.compose.runtime.key(section.key) {
+                    // Made once per section, so when another shelf arrives an unchanged one is
+                    // skipped rather than rebuilt.
+                    val wiring =
+                        remember(section) {
+                            Modifier
+                                .padding(bottom = GlassLayout.SHELF_BOTTOM.ap)
+                                .onPlaced { tops[section.key] = it.positionInParent().y.roundToInt() }
+                                .onFocusChanged {
+                                    if (it.hasFocus) {
+                                        lastKey = section.key
+                                        val i = currentSections.indexOfFirst { s -> s.key == section.key }
+                                        if (i >= 0) scrollTo(targetFor(i))
+                                    }
+                                }.focusRequester(section.focusRequester)
+                                .focusRestorer()
+                                .focusGroup()
+                        }
                     androidx.compose.runtime.CompositionLocalProvider(LocalShelfRestore provides section.tileFocus) {
-                    section.content(
-                        Modifier
-                            .padding(bottom = GlassLayout.SHELF_BOTTOM.ap)
-                            .onPlaced { tops[i] = it.positionInParent().y.roundToInt() }
-                            .onFocusChanged {
-                                if (it.hasFocus) {
-                                    lastKey = section.key
-                                    scrollTo(targetFor(i))
-                                }
-                            }.focusRequester(section.focusRequester)
-                            .focusRestorer()
-                            .focusGroup(),
-                    )
+                        section.content(wiring)
                     }
                 }
             }
@@ -285,7 +347,8 @@ fun ProductHero(
     buttons: @Composable RowScope.() -> Unit,
 ) {
     val imageUrlService = LocalImageUrlService.current
-    val logo = remember(logoItem.id) { imageUrlService.glassUrl(logoItem, TileArt.Logo, 900, 340) }
+    // The Home hero's size, so arriving from it the logo is already in memory (the box is 560 x 190).
+    val logo = remember(logoItem.id) { imageUrlService.glassUrl(logoItem, TileArt.Logo, 600, 220) }
     Box(
         modifier =
             modifier
@@ -403,9 +466,9 @@ private fun creditLine(
     names: String,
 ): AnnotatedString =
     buildAnnotatedString {
-        withStyle(SpanStyle(color = GlassColors.LabelSecondary)) { append(label) }
+        withStyle(SpanStyle(color = GlassColors.Description, fontWeight = FontWeight.SemiBold)) { append(label) }
         append("  ")
-        withStyle(SpanStyle(color = GlassColors.Description.copy(alpha = 0.85f))) { append(names) }
+        withStyle(SpanStyle(color = GlassColors.Label.copy(alpha = 0.85f))) { append(names) }
     }
 
 /** Metadata text in the badge line ("2016 · 1 hr 57 min"). */
@@ -414,7 +477,7 @@ fun MetadataText(text: String) {
     Text(text = text, style = GlassType.Caption1.semibold, color = GlassColors.Description, maxLines = 1)
 }
 
-/** One of Apple's outlined badges ("4K", "Dolby Vision", "CC"). */
+/** One of Apple's outlined badges ("4K", "Dolby Vision", "CC"), with a soft 45 % outline. */
 @Composable
 fun ProductBadge(
     text: String,
@@ -451,6 +514,60 @@ fun CriticScore(percent: Int) {
                     },
         )
         MetadataText("$percent%")
+    }
+}
+
+/**
+ * The hero's trailer button. It is there from the first frame when the title has trailers, even
+ * while the title's own trailer files are still loading ([pending]), so the buttons beside it
+ * never shift; a press then waits for them. One trailer plays at once, several open a menu.
+ */
+@Composable
+fun HeroTrailerButton(
+    trailers: List<Trailer>,
+    pending: Boolean,
+    awaitTrailers: suspend () -> List<Trailer>,
+    trailerOnClick: (Trailer) -> Unit,
+) {
+    if (trailers.isEmpty() && !pending) return
+    val scope = rememberCoroutineScope()
+    var choosing by remember { mutableStateOf<List<Trailer>>(emptyList()) }
+    var waiting by remember { mutableStateOf(false) }
+
+    fun open(list: List<Trailer>) {
+        when {
+            list.size == 1 -> trailerOnClick(list.first())
+            list.size > 1 -> choosing = list
+        }
+    }
+    GlassCircleButton(
+        icon = GlassIcons.Film,
+        description = if (trailers.size > 1) "Trailers" else "Trailer",
+        onClick = {
+            if (!pending) {
+                open(trailers)
+            } else if (!waiting) {
+                waiting = true
+                scope.launch {
+                    try {
+                        open(awaitTrailers())
+                    } finally {
+                        waiting = false
+                    }
+                }
+            }
+        },
+        sizePx = 66,
+    )
+    if (choosing.isNotEmpty()) {
+        TrailerDialog(
+            onDismissRequest = { choosing = emptyList() },
+            trailers = choosing,
+            onClick = {
+                choosing = emptyList()
+                trailerOnClick(it)
+            },
+        )
     }
 }
 

@@ -1,7 +1,14 @@
 package com.github.damontecres.wholphin.ui.glass
 
 import androidx.compose.foundation.background
+import org.jellyfin.sdk.model.api.ImageType
+import com.github.damontecres.wholphin.services.ImageUrlService
+import androidx.compose.runtime.produceState
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -9,11 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -22,12 +30,21 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.tv.material3.Text
+import com.github.damontecres.wholphin.ui.glass.setup.GlassMonogram
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
 import org.jellyfin.sdk.model.api.BaseItemKind
+import kotlin.math.roundToInt
 
 /**
  * A progress capsule drawn on the art: inset 18 px at the sides and 14 px from the bottom
@@ -58,6 +75,19 @@ fun Modifier.progressBar(fraction: Float?): Modifier =
             }
         }
     }
+
+/** The art's zoom inside a fully focused tile (Lockup draws it at 1.01, +0.015 with focus). */
+const val ART_FOCUSED_ZOOM = 1.025f
+
+/**
+ * The size in real px a tile's art is fetched and decoded at: the tile fully grown, with the art's
+ * own focus zoom, so the focused tile draws its picture about 1:1 instead of enlarging it. Pass
+ * the same size to the art's URL and to [GlassImage]'s decodeSize.
+ */
+fun LockupShape.artSize(density: Float): IntSize {
+    val f = scale * ART_FOCUSED_ZOOM * density / 2f
+    return IntSize((w * f).roundToInt(), (h * f).roundToInt())
+}
 
 /** Title text on the art when there's no picture (Apple's fallback lockup). */
 @Composable
@@ -99,11 +129,8 @@ fun UpNextTile(
     focusRequester: FocusRequester? = null,
 ) {
     val imageUrlService = LocalImageUrlService.current
-    val density = LocalDensity.current.density
-    val url =
-        remember(item.id, shape) {
-            imageUrlService.glassUrl(item, TileArt.UpNext, (shape.w * 1.1f * density / 2f).toInt(), (shape.h * 1.1f * density / 2f).toInt())
-        }
+    val artSize = shape.artSize(LocalDensity.current.density)
+    val url = remember(item.id, artSize) { imageUrlService.glassUrl(item, TileArt.UpNext, artSize.width, artSize.height) }
     val title = item.tileTitle()
     Lockup(
         shape = shape,
@@ -119,7 +146,7 @@ fun UpNextTile(
         fill = false,
     ) {
         Box(Modifier.fillMaxSize().progressBar(item.progressFraction())) {
-            if (url != null) GlassImage(url, placeholder = GlassColors.Placeholder) else TitlePlaceholder(title)
+            if (url != null) GlassImage(url, placeholder = GlassColors.Placeholder, decodeSize = artSize) else TitlePlaceholder(title)
         }
     }
 }
@@ -136,12 +163,9 @@ fun PosterTile(
     showCaption: Boolean = true,
 ) {
     val imageUrlService = LocalImageUrlService.current
-    val density = LocalDensity.current.density
     val shape = LockupShape.Poster
-    val url =
-        remember(item.id) {
-            imageUrlService.glassUrl(item, TileArt.Poster, (shape.w * 1.1f * density / 2f).toInt(), (shape.h * 1.1f * density / 2f).toInt())
-        }
+    val artSize = shape.artSize(LocalDensity.current.density)
+    val url = remember(item.id, artSize) { imageUrlService.glassUrl(item, TileArt.Poster, artSize.width, artSize.height) }
     val title = item.tileTitle()
     Lockup(
         shape = shape,
@@ -156,7 +180,83 @@ fun PosterTile(
         fill = false,
     ) {
         Box(Modifier.fillMaxSize().progressBar(item.progressFraction().takeIf { item.type == BaseItemKind.MOVIE })) {
-            if (url != null) GlassImage(url, placeholder = GlassColors.Placeholder) else TitlePlaceholder(title)
+            when {
+                url != null -> GlassImage(url, placeholder = GlassColors.Placeholder, decodeSize = artSize)
+                item.type == BaseItemKind.BOX_SET -> PosterMosaic(item, title, artSize)
+                else -> TitlePlaceholder(title)
+            }
+        }
+    }
+}
+
+/**
+ * A collection with no poster of its own: four of its titles' posters, 2 x 2, with its name on a
+ * shade at the foot, so it sits among the other collections' art instead of as a grey box. With
+ * fewer than four posters the first one fills the tile; with none, the name on grey as before.
+ */
+@Composable
+private fun PosterMosaic(
+    item: BaseItem,
+    title: String,
+    artSize: IntSize,
+) {
+    val imageUrlService = LocalImageUrlService.current
+    val posters by produceState(imageUrlService.cachedPosterMosaic(item.id), item.id) {
+        if (value == null) value = imageUrlService.posterMosaic(item.id)
+    }
+    val found = posters ?: return Box(Modifier.fillMaxSize().background(GlassColors.Placeholder))
+    if (found.isEmpty()) return TitlePlaceholder(title)
+    val grid = found.size >= ImageUrlService.MOSAIC_POSTERS
+    val cell = if (grid) IntSize(artSize.width / 2, artSize.height / 2) else artSize
+    val urls =
+        remember(found, cell) {
+            found.take(if (grid) 4 else 1).map { (id, tag) ->
+                imageUrlService.getItemImageUrl(
+                    itemId = id,
+                    imageType = ImageType.PRIMARY,
+                    fillWidth = cell.width,
+                    fillHeight = cell.height,
+                    quality = GLASS_IMAGE_QUALITY,
+                    tag = tag,
+                )
+            }
+        }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (grid) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.ap)) {
+                for (row in 0..1) {
+                    Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.ap)) {
+                        for (col in 0..1) {
+                            GlassImage(
+                                urls[row * 2 + col],
+                                Modifier.weight(1f).fillMaxHeight(),
+                                placeholder = GlassColors.Placeholder,
+                                decodeSize = cell,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            GlassImage(urls.first(), placeholder = GlassColors.Placeholder, decodeSize = cell)
+        }
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.45f)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f)))),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Text(
+                text = title,
+                style = GlassType.Callout.semibold,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 14.ap, vertical = 18.ap),
+            )
         }
     }
 }
@@ -175,11 +275,8 @@ fun LandscapeTile(
     art: TileArt = TileArt.Landscape,
 ) {
     val imageUrlService = LocalImageUrlService.current
-    val density = LocalDensity.current.density
-    val url =
-        remember(item.id, shape, art) {
-            imageUrlService.glassUrl(item, art, (shape.w * 1.1f * density / 2f).toInt(), (shape.h * 1.1f * density / 2f).toInt())
-        }
+    val artSize = shape.artSize(LocalDensity.current.density)
+    val url = remember(item.id, artSize, art) { imageUrlService.glassUrl(item, art, artSize.width, artSize.height) }
     Lockup(
         shape = shape,
         onClick = onClick,
@@ -192,19 +289,24 @@ fun LandscapeTile(
         fill = false,
     ) {
         Box(Modifier.fillMaxSize().progressBar(item.progressFraction())) {
-            if (url != null) GlassImage(url, placeholder = GlassColors.Placeholder) else TitlePlaceholder(item.tileTitle())
+            if (url != null) GlassImage(url, placeholder = GlassColors.Placeholder, decodeSize = artSize) else TitlePlaceholder(item.tileTitle())
         }
     }
 }
 
-/** A loading tile (Apple's #1D1D1D ground). */
+/**
+ * A loading tile (Apple's #1D1D1D ground), as wide as [shape] unless [modifier] sets a width, so
+ * it holds its place in a shelf. [extraHeightPx] keeps room for text a loaded tile shows under
+ * its art (an episode's description), so nothing below moves when it arrives.
+ */
 @Composable
 fun PlaceholderTile(
     shape: LockupShape,
     modifier: Modifier = Modifier,
     reserveCaption: Boolean = true,
+    extraHeightPx: Int = 0,
 ) {
-    androidx.compose.foundation.layout.Column(modifier = modifier) {
+    Column(modifier = modifier.width(shape.w.ap)) {
         Box(
             modifier =
                 Modifier
@@ -213,6 +315,7 @@ fun PlaceholderTile(
                     .background(GlassColors.Placeholder, RoundedCornerShape(shape.radius.ap)),
         )
         if (reserveCaption) Box(Modifier.height(captionReserve("x", null, false).ap))
+        if (extraHeightPx > 0) Box(Modifier.height(extraHeightPx.ap))
     }
 }
 
@@ -329,27 +432,125 @@ fun CategoryTile(
             } else {
                 Box(Modifier.fillMaxSize().background(CategoryEmpty))
             }
-            BoxWithConstraints(Modifier.align(Alignment.Center).padding(horizontal = 24.ap)) {
-                // Never split a word: a word wider than the tile shrinks the whole title to fit.
-                val measurer = rememberTextMeasurer()
-                val base = GlassType.Headline.bold
-                val maxW = constraints.maxWidth
-                val style =
-                    remember(title, maxW) {
-                        val widest = title.split(' ').filter { it.isNotEmpty() }.maxOfOrNull { measurer.measure(it, base).size.width } ?: 0
-                        if (widest > maxW && maxW > 0) base.copy(fontSize = base.fontSize * (maxW.toFloat() / widest) * 0.98f) else base
-                    }
-                Text(
-                    text = title,
-                    style = style,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            CategoryTitle(title, shape)
+        }
+    }
+}
+
+/**
+ * A studio or network: its logo art as it comes (the art carries the name), or, without art or
+ * if it can't load, the name over a dark tile tinted by [tint], laid out as a [CategoryTile].
+ */
+@Composable
+fun StudioTile(
+    name: String,
+    imageUrl: String?,
+    tint: Color,
+    onClick: () -> Unit,
+    onFocus: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+) {
+    var failed by remember(imageUrl) { mutableStateOf(false) }
+    Lockup(
+        shape = LockupShape.Landscape,
+        onClick = onClick,
+        onFocus = onFocus,
+        description = name,
+        reserveCaption = false,
+        focusRequester = focusRequester,
+        modifier = modifier,
+        fill = false,
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            if (imageUrl != null && !failed) {
+                GlassImage(imageUrl, placeholder = CategoryEmpty, onError = { failed = true })
+            } else {
+                Box(Modifier.fillMaxSize().background(tint))
+                CategoryTitle(name, LockupShape.Landscape)
             }
         }
     }
+}
+
+/**
+ * A category tile's name, centred in bold white. Never splits a word: a word wider than the tile
+ * shrinks the whole title to fit. The room is the tile less its 24 px insets, known up front, and
+ * one measurer serves every tile.
+ */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.CategoryTitle(
+    title: String,
+    shape: LockupShape,
+) {
+    val maxW = with(LocalDensity.current) { (shape.w - 2 * CATEGORY_INSET_AP).ap.roundToPx() }
+    val measurer = sharedTitleMeasurer()
+    val style =
+        remember(title, maxW) {
+            val base = CategoryTitleStyle
+            base.copy(fontSize = base.fontSize * categoryTitleScale(title, maxW) { measurer.measure(it, base).size.width })
+        }
+    Text(
+        text = title,
+        style = style,
+        color = Color.White,
+        textAlign = TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.align(Alignment.Center).padding(horizontal = CATEGORY_INSET_AP.ap),
+    )
+}
+
+/** A category tile's title inset at each side, in Apple px. */
+private const val CATEGORY_INSET_AP = 24
+
+/** A category tile's title at full size. */
+private val CategoryTitleStyle = GlassType.Headline.bold
+
+/**
+ * How much a category title shrinks (1 = not at all) so its widest word fits [maxW], measured by
+ * [wordWidth] at full size. Text width follows the font size, so this is the largest size that
+ * fits, less 2 % for rounding.
+ */
+fun categoryTitleScale(
+    title: String,
+    maxW: Int,
+    wordWidth: (String) -> Int,
+): Float {
+    if (maxW <= 0) return 1f
+    val widest = title.split(' ').filter { it.isNotEmpty() }.maxOfOrNull(wordWidth) ?: 0
+    return if (widest > maxW) maxW.toFloat() / widest * 0.98f else 1f
+}
+
+/** One text measurer for every category tile, made again only if the fonts, density or direction change. */
+private object TitleMeasurer {
+    private var measurer: TextMeasurer? = null
+    private var resolver: FontFamily.Resolver? = null
+    private var density: Density? = null
+    private var direction: LayoutDirection? = null
+
+    fun get(
+        resolver: FontFamily.Resolver,
+        density: Density,
+        direction: LayoutDirection,
+    ): TextMeasurer {
+        val m = measurer
+        if (m != null && resolver == this.resolver && density == this.density && direction == this.direction) return m
+        return TextMeasurer(resolver, density, direction, cacheSize = 32).also {
+            measurer = it
+            this.resolver = resolver
+            this.density = density
+            this.direction = direction
+        }
+    }
+}
+
+@Composable
+private fun sharedTitleMeasurer(): TextMeasurer {
+    val resolver = LocalFontFamilyResolver.current
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    return remember(resolver, density, direction) { TitleMeasurer.get(resolver, density, direction) }
 }
 
 /** Black at 45 % over the picture, as a colour matrix. */
@@ -372,12 +573,9 @@ fun PersonItemTile(
     focusRequester: FocusRequester? = null,
 ) {
     val imageUrlService = LocalImageUrlService.current
-    val density = LocalDensity.current.density
     val shape = LockupShape.Person
-    val url =
-        remember(item.id) {
-            imageUrlService.glassUrl(item, TileArt.Poster, (shape.w * 1.1f * density / 2f).toInt(), (shape.h * 1.1f * density / 2f).toInt())
-        }
+    val artSize = shape.artSize(LocalDensity.current.density)
+    val url = remember(item.id, artSize) { imageUrlService.glassUrl(item, TileArt.Poster, artSize.width, artSize.height) }
     val name = item.name ?: ""
     Lockup(
         shape = shape,
@@ -386,11 +584,32 @@ fun PersonItemTile(
         onFocus = onFocus,
         caption = name,
         captionAlways = true,
-        captionAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        captionAlign = TextAlign.Center,
         description = name,
         focusRequester = focusRequester,
         modifier = modifier,
+        fill = false,
     ) {
-        com.github.damontecres.wholphin.ui.glass.setup.GlassMonogram(name = name, imageUrl = url, modifier = Modifier.fillMaxSize())
+        PersonPicture(name = name, url = url, decodeSize = artSize)
+    }
+}
+
+/**
+ * A person's picture for a round tile: the photo, over the tile's grey while it loads, or their
+ * monogram (as tvOS shows) when there's no photo or it can't be loaded. Nothing is drawn under a
+ * photo once it's there.
+ */
+@Composable
+fun PersonPicture(
+    name: String?,
+    url: String?,
+    decodeSize: IntSize?,
+    modifier: Modifier = Modifier.fillMaxSize(),
+) {
+    var failed by remember(url) { mutableStateOf(false) }
+    if (url == null || failed) {
+        GlassMonogram(name = name, imageUrl = null, modifier = modifier)
+    } else {
+        GlassImage(url, modifier, placeholder = GlassColors.Placeholder, decodeSize = decodeSize, onError = { failed = true })
     }
 }

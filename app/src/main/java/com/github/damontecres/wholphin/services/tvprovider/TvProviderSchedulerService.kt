@@ -27,6 +27,11 @@ import kotlin.time.toJavaDuration
 
 /**
  * Schedules the [TvProviderWorker] to update the OS resume watching row
+ *
+ * Glassfin: only Google's own TV home screens show those rows. When neither is installed and
+ * enabled (another launcher is the home), nothing is scheduled, so leaving the app no longer sets
+ * off server requests and a rewrite of the rows that nothing shows, just as the home screen
+ * animates back in.
  */
 @ActivityScoped
 class TvProviderSchedulerService
@@ -50,6 +55,10 @@ class TvProviderSchedulerService
                     if (user != null) {
                         // Schedule a new worker whenever the user changes
                         activity.lifecycleScope.launchIO(ExceptionHandler()) {
+                            if (!hasTvHome()) {
+                                Timber.i("No TV home shows the rows: TvProviderWorker not scheduled")
+                                return@launchIO
+                            }
                             Timber.i("Scheduling TvProviderWorker for ${user.user}")
                             workManager
                                 .enqueueUniquePeriodicWork(
@@ -77,10 +86,13 @@ class TvProviderSchedulerService
 
         /**
          * Run the [TvProviderWorker] as a one-off instead of scheduled
+         *
+         * Glassfin: it waits 30 seconds, so it never runs while the home screen animates back in.
          */
         fun launchOneTimeRefresh() {
             if (supportsTvProvider) {
                 activity.lifecycleScope.launchIO(ExceptionHandler()) {
+                    if (!hasTvHome()) return@launchIO
                     serverRepository.current.value?.let { user ->
                         Timber.i("Scheduling on-time TvProviderWorker for ${user.user}")
                         workManager.enqueue(
@@ -90,10 +102,40 @@ class TvProviderSchedulerService
                                         TvProviderWorker.PARAM_USER_ID to user.user.id.toString(),
                                         TvProviderWorker.PARAM_SERVER_ID to user.server.id.toString(),
                                     ),
-                                ).build(),
+                                ).setInitialDelay(ONE_TIME_DELAY.toJavaDuration())
+                                .build(),
                         )
                     }
                 }
             }
+        }
+
+        /**
+         * Whether a home screen that shows the rows is installed and enabled. Asked of the package
+         * manager each time (two quick lookups, off the main thread), so a home switched on or off
+         * since the app started is noticed. The default home is not asked for: with no default
+         * chosen it would be the system's chooser.
+         */
+        private fun hasTvHome(): Boolean =
+            TV_HOMES.any { pkg ->
+                try {
+                    val info =
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            context.packageManager.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            context.packageManager.getApplicationInfo(pkg, 0)
+                        }
+                    info.enabled
+                } catch (_: PackageManager.NameNotFoundException) {
+                    false
+                }
+            }
+
+        private companion object {
+            /** Google TV's home, and the older Android TV home. Both are listed in the manifest's <queries>. */
+            val TV_HOMES = listOf("com.google.android.apps.tv.launcherx", "com.google.android.tvlauncher")
+
+            val ONE_TIME_DELAY = 30.seconds
         }
     }

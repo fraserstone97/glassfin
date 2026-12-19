@@ -42,10 +42,12 @@ import com.github.damontecres.wholphin.services.NavigationManager
 import com.github.damontecres.wholphin.services.SeerrService
 import com.github.damontecres.wholphin.ui.ItemRowFields
 import com.github.damontecres.wholphin.ui.PreviewTvSpec
+import com.github.damontecres.wholphin.ui.components.DelayedLoadingPage
 import com.github.damontecres.wholphin.ui.components.ErrorMessage
 import com.github.damontecres.wholphin.ui.components.ExpandableFaButton
-import com.github.damontecres.wholphin.ui.components.LoadingPage
 import com.github.damontecres.wholphin.ui.components.OverviewText
+import com.github.damontecres.wholphin.ui.components.PAGE_SPINNER_DELAY
+import com.github.damontecres.wholphin.ui.components.fadeInWhenLoaded
 import com.github.damontecres.wholphin.ui.data.ItemDetailsDialog
 import com.github.damontecres.wholphin.ui.data.ItemDetailsDialogInfo
 import com.github.damontecres.wholphin.ui.formatDate
@@ -217,44 +219,37 @@ fun PersonPage(
         ),
 ) {
     val state by viewModel.state.collectAsState()
-    when (val st = state.person) {
-        is DataLoadingState.Error -> {
+    val st = state.person
+    // The shelves arrive together a moment after the person; waiting for them keeps focus from
+    // landing on the header and jumping once they do.
+    val rowsReady =
+        listOf(state.movies, state.series, state.episodes).none {
+            it is RowLoadingState.Pending || it is RowLoadingState.Loading
+        }
+    val pageModifier = modifier.fadeInWhenLoaded(st is DataLoadingState.Success && rowsReady)
+    var showOverviewDialog by remember { mutableStateOf(false) }
+
+    when {
+        st is DataLoadingState.Error -> {
             ErrorMessage(st, modifier)
         }
 
-        DataLoadingState.Loading,
-        DataLoadingState.Pending,
-        -> {
-            LoadingPage(modifier)
-        }
-
-        is DataLoadingState.Success<BaseItem> -> {
+        st is DataLoadingState.Success && rowsReady -> {
             val person = st.data
-            var showOverviewDialog by remember { mutableStateOf(false) }
             val name = remember(person) { person.name ?: person.id.toString() }
-            val rowsReady =
-                listOf(state.movies, state.series, state.episodes).none {
-                    it is RowLoadingState.Pending || it is RowLoadingState.Loading
-                }
-            if (!rowsReady) {
-                // The shelves arrive together a moment later; waiting keeps focus from landing
-                // on the header and jumping once they do.
-                LoadingPage(modifier)
-            } else {
-                GlassPersonContent(
-                    person = person,
-                    birthdate = person.data.premiereDate?.toLocalDate(),
-                    deathdate = person.data.endDate?.toLocalDate(),
-                    birthPlace = person.data.productionLocations?.firstOrNull(),
-                    movies = state.movies,
-                    series = state.series,
-                    episodes = state.episodes,
-                    onClickItem = { viewModel.navigationManager.navigateTo(it.destination()) },
-                    overviewOnClick = { showOverviewDialog = true },
-                    favoriteOnClick = { viewModel.setFavorite(!person.favorite) },
-                    modifier = modifier,
-                )
-            }
+            GlassPersonContent(
+                person = person,
+                birthdate = person.data.premiereDate?.toLocalDate(),
+                deathdate = person.data.endDate?.toLocalDate(),
+                birthPlace = person.data.productionLocations?.firstOrNull(),
+                movies = state.movies,
+                series = state.series,
+                episodes = state.episodes,
+                onClickItem = { viewModel.navigationManager.navigateTo(it.destination()) },
+                overviewOnClick = { showOverviewDialog = true },
+                favoriteOnClick = { viewModel.setFavorite(!person.favorite) },
+                modifier = pageModifier,
+            )
             if (showOverviewDialog) {
                 ItemDetailsDialog(
                     info =
@@ -268,6 +263,11 @@ fun PersonPage(
                     onDismissRequest = { showOverviewDialog = false },
                 )
             }
+        }
+
+        // One spinner for the person and then the shelves, so its delay runs once from opening.
+        else -> {
+            DelayedLoadingPage(modifier, delay = PAGE_SPINNER_DELAY)
         }
     }
 }

@@ -32,6 +32,7 @@ import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.LoadingState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -96,21 +97,25 @@ class PreferencesViewModel
                     null to ServerVersionSupported.SUPPORTED,
                 )
 
-        init {
-            viewModelScope.launchIO {
-                val fakeIntent =
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType("https://damontecres.com/video.mp4".toUri(), "video/*")
-                    }
-                val externalPlayers = getExternalPlayers(context)
-                val systemDefault =
-                    ExternalPlayerApp(
-                        name = context.getString(R.string.system_default),
-                        icon = null,
-                        identifier = "",
-                    )
-                this@PreferencesViewModel.externalPlayers.update { listOf(systemDefault) + externalPlayers }
-            }
+        private var externalPlayersLoad: Job? = null
+
+        /**
+         * Finds the installed video players (with their icons) for the External Player row, once.
+         * Only that row needs them, so pages without it skip the work.
+         */
+        fun loadExternalPlayers() {
+            if (externalPlayersLoad != null) return
+            externalPlayersLoad =
+                viewModelScope.launchIO {
+                    val externalPlayers = getExternalPlayers(context)
+                    val systemDefault =
+                        ExternalPlayerApp(
+                            name = context.getString(R.string.system_default),
+                            icon = null,
+                            identifier = "",
+                        )
+                    this@PreferencesViewModel.externalPlayers.update { listOf(systemDefault) + externalPlayers }
+                }
         }
 
         fun sendAppLogs() {

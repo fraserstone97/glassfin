@@ -81,6 +81,7 @@ import com.github.damontecres.wholphin.ui.glass.contentColor
 import com.github.damontecres.wholphin.ui.glass.glassBody
 import com.github.damontecres.wholphin.ui.glass.glassFocus
 import com.github.damontecres.wholphin.ui.glass.glassPress
+import com.github.damontecres.wholphin.ui.glass.lerpColor
 import java.util.UUID
 
 /**
@@ -428,7 +429,7 @@ fun SetupRow(
             }
         }
         if (busy) {
-            GlassSpinner(sizePx = 36, color = Color.White.copy(alpha = 0.7f))
+            RowSpinner(state)
         } else if (trailing != null) {
             BasicText(
                 text = trailing,
@@ -442,6 +443,16 @@ fun SetupRow(
             )
         }
     }
+}
+
+/**
+ * A busy row's spinner: white on the resting row, turning dark with the white focused plate (the
+ * row is almost always focused while it works), so it can always be seen. Only this recomposes
+ * while focus animates.
+ */
+@Composable
+private fun RowSpinner(state: GlassFocusState) {
+    GlassSpinner(sizePx = 36, color = lerpColor(Color.White, Color(0xFF1C1C1E), state.focus).copy(alpha = 0.7f))
 }
 
 const val SETUP_ROW_W = 900

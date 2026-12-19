@@ -1,8 +1,8 @@
 package com.github.damontecres.wholphin.ui.playback.overlay
 
 import com.github.damontecres.wholphin.ui.glass.ap
+import com.github.damontecres.wholphin.ui.glass.drawSoftShadow
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.shadow
 import androidx.annotation.FloatRange
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -11,24 +11,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.dp
-import coil3.compose.rememberAsyncImagePainter
-import coil3.request.ImageRequest
-import com.github.damontecres.wholphin.ui.isNotNullOrBlank
-import org.jellyfin.sdk.model.api.TrickplayInfo
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 
 fun Modifier.offsetByPercent(
     xPercentage: Float,
@@ -72,80 +64,51 @@ fun Modifier.offsetByPercent(
 )
 
 /**
- * Show trickplay preview image. This composable assumes the provided URL is for the correct index.
- *
- * If no trickplay image is available, just the timestamp will be shown.
+ * The trickplay picture for [seekProgressMs], from [images]. While the sheet holding it loads, the
+ * closest picture from a sheet already loaded stays up, so the frame never goes blank between
+ * sheets.
  */
 @Composable
 fun SeekPreviewImage(
-    previewImageUrl: String,
+    images: TrickplayImages,
     seekProgressMs: Long,
-    trickPlayInfo: TrickplayInfo,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-
-    if (previewImageUrl.isNotNullOrBlank()) {
-        val height = 112.ap * 2
-        val width = height * (trickPlayInfo.width.toFloat() / trickPlayInfo.height)
-        val scale = with(LocalDensity.current) { width.toPx() / trickPlayInfo.width }
-
-        val model =
-            remember(previewImageUrl) {
-                ImageRequest
-                    .Builder(context)
-                    .data(previewImageUrl)
-                    .size(coil3.size.Size.ORIGINAL)
-                    .build()
-            }
-        val painter =
-            rememberAsyncImagePainter(
-                model = model,
-                contentScale = ContentScale.None,
+    val grid = images.grid
+    if (grid.tileW <= 0 || grid.tileH <= 0) return
+    val height = 112.ap * 2
+    val width = height * (grid.tileW.toFloat() / grid.tileH)
+    val index = grid.indexAt(seekProgressMs)
+    val sheet = index / grid.tilesPerSheet
+    LaunchedEffect(images, sheet) { images.show(sheet) }
+    val shape = RoundedCornerShape(24.ap)
+    Box(
+        modifier =
+            // Glassfin: a rounded frame with a fine light rim, as tvOS's scrub preview. Its
+            // shadow is a cached soft bitmap rather than an elevation shadow.
+            modifier
+                .drawBehind {
+                    val px = density / 2f
+                    drawSoftShadow(24f * px, 50f * px, 20f * px, 0.45f)
+                }.clip(shape)
+                .background(Color.Black)
+                .border(2.ap, Color.White.copy(alpha = 0.35f), shape)
+                .height(height)
+                .width(width),
+    ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val shown = images.closestLoaded(index) ?: return@Canvas
+            val bitmap = images.bitmap(shown) ?: return@Canvas
+            val tile = grid.tile(grid.closestIn(shown, index))
+            // A sheet too big to decode whole comes back scaled down; scale the tile with it
+            val scale = grid.sheetScale(shown, bitmap.width, bitmap.height)
+            drawImage(
+                image = bitmap,
+                srcOffset = IntOffset((tile.col * grid.tileW * scale).roundToInt(), (tile.row * grid.tileH * scale).roundToInt()),
+                srcSize = IntSize((grid.tileW * scale).roundToInt(), (grid.tileH * scale).roundToInt()),
+                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                filterQuality = FilterQuality.Low,
             )
-        val index =
-            (seekProgressMs.toDouble() / trickPlayInfo.interval).toInt() // Index of tile across images
-        val numberOfTilesPerImage = trickPlayInfo.tileHeight * trickPlayInfo.tileWidth
-        val tileIndex =
-            index % numberOfTilesPerImage // Index of tile within the current image
-        val x = (tileIndex % trickPlayInfo.tileWidth) // x position within tile grid
-        val y = (tileIndex / trickPlayInfo.tileWidth) // y position
-        Box(
-            modifier =
-                // Glassfin: a rounded frame with a fine light rim, as tvOS's scrub preview.
-                modifier
-                    .shadow(16.dp, RoundedCornerShape(24.ap))
-                    .clip(RoundedCornerShape(24.ap))
-                    .background(Color.Black)
-                    .border(2.ap, Color.White.copy(alpha = 0.35f), RoundedCornerShape(24.ap))
-                    .height(height)
-                    .width(width),
-        ) {
-            Canvas(
-                modifier =
-                    Modifier
-                        .height(height)
-                        .width(width)
-                        .clip(RectangleShape),
-            ) {
-                with(painter) {
-                    // Scale and translate to the right position in the tile grid
-                    scale(scale, scale, pivot = Offset.Zero) {
-                        translate(
-                            left = -x.toFloat() * trickPlayInfo.width,
-                            top = -y.toFloat() * trickPlayInfo.height,
-                        ) {
-                            draw(
-                                size =
-                                    Size(
-                                        trickPlayInfo.width * trickPlayInfo.tileWidth.toFloat(),
-                                        trickPlayInfo.height * trickPlayInfo.tileHeight.toFloat(),
-                                    ),
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }

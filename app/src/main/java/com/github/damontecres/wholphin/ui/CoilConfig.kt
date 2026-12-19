@@ -1,9 +1,11 @@
 package com.github.damontecres.wholphin.ui
 
+import android.os.Process
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import coil3.ImageLoader
 import coil3.annotation.ExperimentalCoilApi
+import coil3.bitmapFactoryMaxParallelism
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.disk.DiskCache
 import coil3.disk.directory
@@ -19,9 +21,35 @@ import coil3.request.crossfade
 import coil3.util.DebugLogger
 import com.github.damontecres.wholphin.preferences.AppPreference
 import com.github.damontecres.wholphin.preferences.AppPreferences
+import kotlinx.coroutines.asCoroutineDispatcher
 import okhttp3.OkHttpClient
 import timber.log.Timber
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.ExperimentalTime
+
+/**
+ * Glassfin: decode images on two threads a little below normal priority, so decoding art never
+ * takes every core of a slow TV while a page animates. False goes back to Coil's defaults (four
+ * decodes at once on the shared IO threads).
+ */
+private const val GENTLE_IMAGE_DECODES = true
+
+private val imageDecodeDispatcher by lazy {
+    val count = AtomicInteger()
+    Executors
+        .newFixedThreadPool(2) { task ->
+            Thread(
+                {
+                    // Not background priority: that moves threads to a smaller set of cores and
+                    // art would be slow to appear
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 2)
+                    task.run()
+                },
+                "ImageDecode-${count.incrementAndGet()}",
+            ).apply { isDaemon = true }
+        }.asCoroutineDispatcher()
+}
 
 @Composable
 fun CoilConfig(
@@ -88,6 +116,10 @@ fun CoilConfig(
                 } else {
                     memoryCache(null)
                     diskCache(null)
+                }
+                if (GENTLE_IMAGE_DECODES) {
+                    bitmapFactoryMaxParallelism(2)
+                    decoderCoroutineContext(imageDecodeDispatcher)
                 }
             }.crossfade(false)
             .logger(if (debugLogging) DebugLogger() else null)

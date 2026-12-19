@@ -5,4 +5,13 @@
         <!-- Glassfin: the one full-screen fill under every page (the Compose roots are transparent). -->
         <item name="android:windowBackground">@android:color/black</item>
     </style>
+
+    <!--
+        Glassfin: for dialog windows that draw their own way in. They show as first drawn, with no
+        scale or fade of Android's on top, and leave with a short fade.
+    -->
+    <style name="GlassDialogWindowAnim">
+        <item name="android:windowEnterAnimation">@null</item>
+        <item name="android:windowExitAnimation">@anim/glass_dialog_exit</item>
+    </style>
 </resources>

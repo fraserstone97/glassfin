@@ -15,6 +15,7 @@ import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.util.WholphinDispatchers
 import dagger.hilt.android.qualifiers.ActivityContext
 import dagger.hilt.android.scopes.ActivityScoped
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
@@ -67,24 +68,29 @@ class UserSwitchListener
                     AppCompatDelegate.setApplicationLocales(localeList)
                 }
 
-                // Check if plugin is installed, then for home settings & seerr settings
+                // Check if plugin is installed while the home settings load (they only wait for
+                // the answer if they get as far as asking the plugin), then for seerr settings
                 launchIO {
-                    val serverPluginInstalled =
-                        try {
-                            serverPluginApi.checkInstalled()
-                        } catch (ex: CancellationException) {
-                            throw ex
-                        } catch (ex: Exception) {
-                            Timber.e(ex, "Error checking for server plugin")
-                            false
+                    val pluginCheck =
+                        async(WholphinDispatchers.IO) {
+                            try {
+                                serverPluginApi.checkInstalled()
+                            } catch (ex: CancellationException) {
+                                throw ex
+                            } catch (ex: Exception) {
+                                Timber.e(ex, "Error checking for server plugin")
+                                false
+                            }
                         }
-                    Timber.i("Server plugin installed: %s", serverPluginInstalled)
-                    serverRepository.serverPluginInstalled.value = serverPluginInstalled
 
                     launchIO {
                         // Check for home settings
-                        homeSettingsService.loadCurrentSettings(user)
+                        homeSettingsService.loadCurrentSettings(user, pluginCheck)
                     }
+
+                    val serverPluginInstalled = pluginCheck.await()
+                    Timber.i("Server plugin installed: %s", serverPluginInstalled)
+                    serverRepository.serverPluginInstalled.value = serverPluginInstalled
 
                     if (BuildConfig.DISCOVER_ENABLED) {
                         // Check for seerr server

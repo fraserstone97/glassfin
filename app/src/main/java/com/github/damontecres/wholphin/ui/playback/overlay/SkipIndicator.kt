@@ -8,14 +8,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,18 +32,15 @@ fun SkipIndicator(
     modifier: Modifier = Modifier,
 ) {
     val backward = durationMs < 0
-    var currentRotation by remember { mutableFloatStateOf(0f) }
-    val rotation = remember { Animatable(currentRotation) }
+    val rotation = remember { Animatable(0f) }
     LaunchedEffect(durationMs, backward, onFinish) {
         rotation.animateTo(
-            targetValue = currentRotation + if (backward) -270f else 270f,
+            targetValue = rotation.value + if (backward) -270f else 270f,
             animationSpec =
                 tween(
                     durationMillis = 800,
                 ),
-        ) {
-            currentRotation = value
-        }
+        )
         onFinish()
     }
 
@@ -55,7 +49,8 @@ fun SkipIndicator(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .rotate(currentRotation)
+                    // The turn is read while drawing, so it redraws without recomposing
+                    .graphicsLayer { rotationZ = rotation.value }
                     .ifElse(backward, Modifier.scale(scaleX = -1f, scaleY = 1f)),
             painter = painterResource(id = R.drawable.circular_arrow_right),
             contentDescription = null,

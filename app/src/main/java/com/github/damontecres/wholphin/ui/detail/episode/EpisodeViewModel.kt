@@ -19,6 +19,10 @@ import com.github.damontecres.wholphin.services.StreamChoiceService
 import com.github.damontecres.wholphin.services.ThemeSongPlayer
 import com.github.damontecres.wholphin.services.UserPreferencesService
 import com.github.damontecres.wholphin.services.deleteItem
+import com.github.damontecres.wholphin.ui.detail.PAGE_SETTLE_MS
+import com.github.damontecres.wholphin.ui.detail.ifDone
+import com.github.damontecres.wholphin.ui.detail.loadAsync
+import com.github.damontecres.wholphin.ui.detail.publishTogether
 import com.github.damontecres.wholphin.ui.launchDefault
 import com.github.damontecres.wholphin.ui.launchIO
 import com.github.damontecres.wholphin.ui.nav.Destination
@@ -32,7 +36,7 @@ import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -75,15 +79,13 @@ class EpisodeViewModel
 
         val canDelete = MutableStateFlow(false)
 
+        /** Set once the episode has been shown: resumes before that change nothing. */
+        @Volatile
+        private var shown = false
+        private var resumes = 0
+
         init {
-            init()
-            viewModelScope.launchDefault {
-                mediaManagementService.collectCanDelete(
-                    state.map { (it.episode as? DataLoadingState.Success<BaseItem?>)?.data },
-                ) { canDelete ->
-                    this@EpisodeViewModel.canDelete.update { canDelete }
-                }
-            }
+            viewModelScope.launchIO { load() }
         }
 
         private fun fetchAndSetItem() {
@@ -103,8 +105,8 @@ class EpisodeViewModel
             }
         }
 
-        fun init(): Job =
-            viewModelScope.launchIO {
+        private suspend fun load() {
+            val item =
                 try {
                     val prefs = userPreferencesService.getCurrent()
                     val item =
@@ -119,32 +121,40 @@ class EpisodeViewModel
                             chosenStreams = chosenStreams,
                         )
                     }
-                    backdropService.submit(item)
-                    loadShelves(item)
+                    item
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
                     Timber.e(ex, "Error getting episode %s", itemId)
                     _state.update { it.copy(episode = DataLoadingState.Error(ex)) }
+                    return
+                }
+            shown = true
+            backdropService.submit(item)
+            loadShelves(item)
+            // From here on, changes to the episode or the media management setting still reach the page.
+            viewModelScope.launchDefault {
+                mediaManagementService.collectCanDelete(
+                    state.map { (it.episode as? DataLoadingState.Success<BaseItem?>)?.data },
+                ) { canDelete ->
+                    this@EpisodeViewModel.canDelete.update { canDelete }
                 }
             }
+        }
 
-        /** Glassfin: the season's other episodes and the cast, for the episode page's shelves. */
-        private fun loadShelves(item: BaseItem) {
-            viewModelScope.launchIO {
-                try {
-                    val people = peopleFavorites.getPeopleFor(item)
-                    _state.update { it.copy(people = people) }
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    Timber.e(ex, "Error getting people for %s", itemId)
-                }
-            }
-            val seriesId = item.data.seriesId ?: return
-            viewModelScope.launchIO {
-                try {
-                    val episodes =
+        /**
+         * Glassfin: the season's other episodes and the cast, for the episode page's shelves. They
+         * load once the page has settled and are shown together (see [publishTogether]), so More
+         * Episodes and Cast & Crew appear in one go, in their final order.
+         */
+        private suspend fun loadShelves(item: BaseItem) {
+            delay(PAGE_SETTLE_MS)
+            val scope = viewModelScope
+            val people = scope.loadAsync("people") { peopleFavorites.getPeopleFor(item) }
+            val seriesId = item.data.seriesId
+            val episodes =
+                seriesId?.let {
+                    scope.loadAsync("episodes") {
                         api.tvShowsApi
                             .getEpisodes(
                                 seriesId = seriesId,
@@ -152,11 +162,42 @@ class EpisodeViewModel
                                 fields = listOf(ItemFields.OVERVIEW, ItemFields.PRIMARY_IMAGE_ASPECT_RATIO),
                             ).content.items
                             .map { BaseItem(it) }
-                    _state.update { it.copy(episodes = episodes) }
+                    }
+                }
+            val canDelete = scope.loadAsync("canDelete") { mediaManagementService.canDelete(item) }
+            publishTogether(scope, listOfNotNull(people, episodes, canDelete)) {
+                canDelete.ifDone()?.let { value -> this@EpisodeViewModel.canDelete.update { value } }
+                val peopleNow = people.ifDone()
+                val episodesNow = episodes?.ifDone()
+                _state.update { s ->
+                    s.copy(
+                        people = peopleNow ?: s.people,
+                        episodes = episodesNow ?: s.episodes,
+                    )
+                }
+            }
+        }
+
+        /**
+         * Called each time the page resumes. The first resume comes as the page opens, and
+         * resumes before the episode has been shown find nothing to refresh, so those do
+         * nothing. Later ones (back from playing) refetch only the episode and its chosen
+         * tracks, as progress may have changed; the shelves stay as they are.
+         */
+        fun onResume() {
+            if (resumes++ == 0 || !shown) return
+            viewModelScope.launchIO {
+                try {
+                    val prefs = userPreferencesService.getCurrent()
+                    val item = api.userLibraryApi.getItem(itemId).content.let { BaseItem(it) }
+                    val chosenStreams = itemPlaybackRepository.getSelectedTracks(item.id, item, prefs)
+                    _state.update {
+                        it.copy(episode = DataLoadingState.Success(item), chosenStreams = chosenStreams)
+                    }
                 } catch (ex: CancellationException) {
                     throw ex
                 } catch (ex: Exception) {
-                    Timber.e(ex, "Error getting episodes for %s", itemId)
+                    Timber.w(ex, "Error refreshing episode %s", itemId)
                 }
             }
         }

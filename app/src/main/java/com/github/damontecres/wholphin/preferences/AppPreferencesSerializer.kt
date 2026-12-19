@@ -181,7 +181,8 @@ class AppPreferencesSerializer
                         ExperimentalPreferences
                             .newBuilder()
                             .apply {
-                                // Glassfin: on, for the Dolby Vision settings below
+                                // Glassfin: on, so Advanced settings lists the Experimental page.
+                                // The Dolby Vision settings below are on the HDR Formats page.
                                 enabled = true
                                 videoTunnelingEnabled = false
                                 preferAc3Surround = ExperimentalPreference.PreferAc3ForSurround.defaultValue

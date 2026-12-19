@@ -122,9 +122,10 @@ sealed interface AppPreference<Pref, T> {
             AppSliderPreference<AppPreferences>(
                 title = R.string.hide_controller_timeout,
                 defaultValue = 5000,
-                min = 500,
+                // Glassfin: steps of a whole second from 2 seconds, so the ends are a few presses apart
+                min = 2000,
                 max = 15.seconds.inWholeMilliseconds,
-                interval = 100,
+                interval = 1000,
                 getter = { it.playbackPreferences.controllerTimeoutMs },
                 setter = { prefs, value ->
                     prefs.updatePlaybackPreferences { controllerTimeoutMs = value }
@@ -276,10 +277,22 @@ sealed interface AppPreference<Pref, T> {
                     }
                 },
                 summarizer = { value ->
-                    if (value == 0L) {
-                        WholphinApplication.instance.getString(R.string.disabled)
-                    } else {
-                        "${value}s"
+                    when (value) {
+                        null -> {
+                            null
+                        }
+
+                        0L -> {
+                            WholphinApplication.instance.getString(R.string.disabled)
+                        }
+
+                        else -> {
+                            WholphinApplication.instance.resources.getQuantityString(
+                                R.plurals.seconds,
+                                value.toInt(),
+                                value.toInt(),
+                            )
+                        }
                     }
                 },
             )
@@ -339,7 +352,14 @@ sealed interface AppPreference<Pref, T> {
             )
 
         const val MEGA_BIT = 1024 * 1024L
-        const val DEFAULT_BITRATE = 100 * MEGA_BIT
+
+        /**
+         * Glassfin: "No Limit", the last Max Bitrate step, so the original file always plays
+         * direct, however high its bitrate. It still fits in an Int, as the device profile and
+         * playback requests send it.
+         */
+        const val NO_LIMIT_BITRATE = 2_000 * MEGA_BIT
+        const val DEFAULT_BITRATE = NO_LIMIT_BITRATE
         val bitrateValues =
             listOf(
                 500 * 1024L,
@@ -354,6 +374,7 @@ sealed interface AppPreference<Pref, T> {
                 20 * MEGA_BIT,
                 *(30..100 step 10).map { it * MEGA_BIT }.toTypedArray(),
                 *(120..200 step 20).map { it * MEGA_BIT }.toTypedArray(),
+                NO_LIMIT_BITRATE,
             )
         val MaxBitrate =
             AppSliderPreference<AppPreferences>(
@@ -399,10 +420,9 @@ sealed interface AppPreference<Pref, T> {
                 defaultValue = true,
                 getter = { it.playbackPreferences.overrides.ac3Supported },
                 setter = { prefs, value ->
-                    if (!value) prefs.updateExperimentalPreferences { preferAc3Surround = false }
-                    prefs.updatePlaybackOverrides {
-                        ac3Supported = value
-                    }
+                    // Turning Dolby Digital off also turns off Convert Surround to Dolby Digital
+                    (if (!value) prefs.updateExperimentalPreferences { preferAc3Surround = false } else prefs)
+                        .updatePlaybackOverrides { ac3Supported = value }
                 },
                 summaryOn = R.string.enabled,
                 summaryOff = R.string.disabled,
@@ -414,10 +434,9 @@ sealed interface AppPreference<Pref, T> {
                 defaultValue = true,
                 getter = { it.playbackPreferences.overrides.downmixStereo },
                 setter = { prefs, value ->
-                    if (value) prefs.updateExperimentalPreferences { preferAc3Surround = false }
-                    prefs.updatePlaybackOverrides {
-                        downmixStereo = value
-                    }
+                    // Mixing to stereo also turns off Convert Surround to Dolby Digital
+                    (if (value) prefs.updateExperimentalPreferences { preferAc3Surround = false } else prefs)
+                        .updatePlaybackOverrides { downmixStereo = value }
                 },
                 summaryOn = R.string.enabled,
                 summaryOff = R.string.disabled,
@@ -435,6 +454,15 @@ sealed interface AppPreference<Pref, T> {
                 },
                 summaryOn = R.string.stereo_mix_on_device_on,
                 summaryOff = R.string.stereo_mix_on_device_off,
+                // The mix on this TV runs only with Always Mix to Stereo on and FFmpeg allowed
+                inactiveSummary = { prefs ->
+                    val overrides = prefs.playbackPreferences.overrides
+                    when {
+                        !overrides.downmixStereo -> R.string.needs_always_mix_to_stereo
+                        overrides.mediaExtensionsEnabled == MediaExtensionStatus.MES_DISABLED -> R.string.needs_ffmpeg
+                        else -> null
+                    }
+                },
             )
         /** Glassfin: tvOS's "Enhance Dialogue", also in the player's Audio menu. */
         val EnhanceDialogue =
@@ -449,6 +477,9 @@ sealed interface AppPreference<Pref, T> {
                 },
                 summaryOn = R.string.enhance_dialogue_on,
                 summaryOff = R.string.enhance_dialogue_off,
+                inactiveSummary = { prefs ->
+                    if (prefs.playbackPreferences.overrides.downmixStereo) null else R.string.needs_always_mix_to_stereo
+                },
             )
         val AssSubtitleMode =
             AppChoicePreference<AppPreferences, AssPlaybackMode>(
@@ -784,6 +815,8 @@ sealed interface AppPreference<Pref, T> {
                     prefs.updatePlaybackOverrides { mediaExtensionsEnabled = value }
                 },
                 displayValues = R.array.ffmpeg_extension_options,
+                // Glassfin: Off also stops the stereo mix on this TV, so its option says so
+                subtitles = R.array.ffmpeg_extension_options_summaries,
                 indexToValue = { MediaExtensionStatus.forNumber(it) },
                 valueToIndex = { if (it != MediaExtensionStatus.UNRECOGNIZED) it.number else 0 },
             )
@@ -1075,6 +1108,8 @@ sealed interface AppPreference<Pref, T> {
                         imageDiskCacheSizeBytes = value * MEGA_BIT
                     }
                 },
+                // The image loader reads the size once, when the app starts
+                summary = R.string.image_cache_size_summary,
                 summarizer = { value ->
                     if (value != null) {
                         "$value MB"
@@ -1192,7 +1227,7 @@ val basicPreferences =
                     AppPreference.RememberSelectedTab,
                     AppPreference.PlayThemeMusic,
                     AppPreference.SubtitleStyle,
-                    AppPreference.ThemeColors,
+                    // Glassfin: no Theme row; every screen uses the tvOS dark palette
                     AppPreference.ScreensaverSettings,
                 ),
         ),
@@ -1270,6 +1305,10 @@ private val HdrFormatSettings =
         AppPreference.DoviProfile5Override,
         AppPreference.DoviProfile7Override,
         AppPreference.DoviProfile8Override,
+        // Glassfin: the Dolby Vision switches live with the formats they change, not behind
+        // Experimental, so they keep working whatever the Experimental switch says
+        ExperimentalPreference.PreferDolbyVisionOverHdr10Plus,
+        ExperimentalPreference.ConvertDolbyVisionProfile7,
     )
 
 val ExoPlayerPreferences =
@@ -1324,17 +1363,21 @@ val advancedPreferences =
             PreferenceGroup(
                 title = R.string.ui_interface,
                 preferences =
-                    listOf(
-                        AppPreference.ShowClock,
-                        AppPreference.BackdropStylePref,
-                        AppPreference.ShowLogos,
-                        AppPreference.ManageMedia,
-                        AppPreference.DisplayTogglesPref,
+                    buildList {
+                        add(AppPreference.ShowClock)
+                        // Glassfin: no Backdrop Style row, as Glassfin draws its own backdrops.
+                        // Show Title Logos only changes the discover pages, so it is listed only
+                        // where they exist; every other page uses a title's logo when it has one.
+                        if (BuildConfig.DISCOVER_ENABLED) {
+                            add(AppPreference.ShowLogos)
+                        }
+                        add(AppPreference.ManageMedia)
+                        add(AppPreference.DisplayTogglesPref)
                         // Temporarily disabled, see https://github.com/damontecres/Wholphin/pull/127#issuecomment-3478058418
-//                    AppPreference.NavDrawerSwitchOnFocus,
-                        AppPreference.SlideshowDuration,
-                        AppPreference.SlideshowPlayVideos,
-                    ),
+//                    add(AppPreference.NavDrawerSwitchOnFocus)
+                        add(AppPreference.SlideshowDuration)
+                        add(AppPreference.SlideshowPlayVideos)
+                    },
             ),
         )
         add(
@@ -1464,6 +1507,11 @@ data class AppSwitchPreference<Pref>(
     @param:StringRes val summary: Int? = null,
     @param:StringRes val summaryOn: Int? = null,
     @param:StringRes val summaryOff: Int? = null,
+    /**
+     * Glassfin: a short note ("Needs …") naming the other setting this one waits on, or null
+     * while it takes effect. It replaces the summary, so a row that does nothing says why.
+     */
+    val inactiveSummary: ((prefs: Pref) -> Int?)? = null,
 ) : AppPreference<Pref, Boolean> {
     override fun validate(
         prefs: Pref,
@@ -1479,6 +1527,13 @@ data class AppSwitchPreference<Pref>(
             summaryOff != null && value == false -> context.getString(summaryOff)
             else -> summary?.let { context.getString(summary) }
         }
+
+    /** The summary as the row shows it beside the other settings in [prefs]. */
+    fun summary(
+        context: Context,
+        value: Boolean?,
+        prefs: Pref,
+    ): String? = inactiveSummary?.invoke(prefs)?.let { context.getString(it) } ?: summary(context, value)
 }
 
 open class AppStringPreference<Pref>(

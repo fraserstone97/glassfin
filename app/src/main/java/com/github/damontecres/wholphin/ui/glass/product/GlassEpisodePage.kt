@@ -8,8 +8,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -21,6 +21,7 @@ import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.data.ChosenStreams
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Person
+import com.github.damontecres.wholphin.preferences.DisplayToggle
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
 import com.github.damontecres.wholphin.ui.glass.GlassButton
 import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
@@ -35,6 +36,7 @@ import com.github.damontecres.wholphin.ui.glass.ap
 import com.github.damontecres.wholphin.ui.glass.bold
 import com.github.damontecres.wholphin.ui.glass.glassUrl
 import com.github.damontecres.wholphin.ui.glass.metadataLine
+import com.github.damontecres.wholphin.ui.util.LocalInterfaceCustomization
 import org.jellyfin.sdk.model.extensions.ticks
 import kotlin.time.Duration
 
@@ -70,9 +72,13 @@ fun GlassEpisodeContent(
         remember(ep.id) {
             imageUrlService.glassUrl(ep, TileArt.Backdrop, (GlassLayout.SCREEN_W * density / 2f).toInt(), (GlassLayout.SCREEN_H * density / 2f).toInt())
         }
+    val toggles = LocalInterfaceCustomization.current.enabledDisplayToggles
     val badges = remember(ep, chosenStreams) { ep.mediaBadges(chosenStreams) }
     val credits = remember(ep) { ep.credits() }
-    val info = remember(ep, chosenStreams) { ep.informationRows(resources, chosenStreams) }
+    val info =
+        remember(ep, chosenStreams, toggles) {
+            ep.informationRows(resources, chosenStreams, officialRating = DisplayToggle.OFFICIAL_RATING in toggles)
+        }
     val header =
         remember(ep) {
             val s = dto.parentIndexNumber
@@ -86,38 +92,45 @@ fun GlassEpisodeContent(
         }
 
     val currentEpisodes by rememberUpdatedState(episodes)
-    val sections =
-        remember(people, ep, episodes.isNotEmpty()) {
-            buildList {
-                if (episodes.isNotEmpty()) {
-                    add(
-                        ProductSection("episodes", focusCentrePx = shelfCentre(LockupShape.Landscape)) { mod ->
-                            MoreEpisodes(
-                                title = dto.seasonName ?: "More Episodes",
-                                current = ep,
-                                episodes = currentEpisodes,
-                                onPlayEpisode = onPlayEpisode,
-                                onLongClickEpisode = onLongClickEpisode,
-                                modifier = mod,
-                            )
-                        },
-                    )
-                }
-                if (people.isNotEmpty()) {
-                    add(
-                        ProductSection("cast", focusCentrePx = shelfCentre(LockupShape.Person)) { mod ->
-                            GlassShelf(title = "Cast & Crew", items = people, shape = LockupShape.Person, modifier = mod) { i, p, onFocus ->
-                                PersonTile(person = p, onClick = { onClickPerson(p) }, onLongClick = { onLongClickPerson(i, p) }, onFocus = onFocus)
-                            }
-                        },
-                    )
-                }
-                add(
-                    ProductSection("about", focusCentrePx = SHELF_HEAD + 140) { mod ->
-                        AboutSection(item = ep, onClick = overviewOnClick, modifier = mod)
-                    },
+    // Read inside the sections, so a refreshed episode (new progress after playing) doesn't
+    // rebuild every shelf.
+    val currentEp by rememberUpdatedState(ep)
+    val currentOverviewOnClick by rememberUpdatedState(overviewOnClick)
+    val focus = rememberSectionFocus()
+    // Each section is kept until its own data changes (the shelves arrive together, after the
+    // page has settled), and the rest of the page is left alone.
+    val episodesSection =
+        remember(episodes.isNotEmpty()) {
+            if (episodes.isEmpty()) return@remember null
+            focus.section("episodes", focusCentrePx = shelfCentre(LockupShape.Landscape)) { mod ->
+                MoreEpisodes(
+                    title = currentEp.data.seasonName ?: "More Episodes",
+                    current = currentEp,
+                    episodes = currentEpisodes,
+                    onPlayEpisode = onPlayEpisode,
+                    onLongClickEpisode = onLongClickEpisode,
+                    modifier = mod,
                 )
             }
+        }
+    val castSection =
+        remember(people) {
+            if (people.isEmpty()) return@remember null
+            focus.section("cast", focusCentrePx = shelfCentre(LockupShape.Person)) { mod ->
+                GlassShelf(title = "Cast & Crew", items = people, shape = LockupShape.Person, modifier = mod) { i, p, onFocus ->
+                    PersonTile(person = p, onClick = { onClickPerson(p) }, onLongClick = { onLongClickPerson(i, p) }, onFocus = onFocus)
+                }
+            }
+        }
+    val aboutSection =
+        remember(toggles) {
+            focus.section("about", focusCentrePx = SHELF_HEAD + 140) { mod ->
+                AboutSection(item = currentEp, onClick = { currentOverviewOnClick() }, toggles = toggles, modifier = mod)
+            }
+        }
+    val sections =
+        remember(episodesSection, castSection, aboutSection) {
+            listOfNotNull(episodesSection, castSection, aboutSection)
         }
 
     GlassProductPage(
@@ -131,7 +144,7 @@ fun GlassEpisodeContent(
                 logoItem = ep,
                 title = dto.seriesName ?: ep.name ?: "",
                 header = header,
-                rating = dto.officialRating,
+                rating = dto.officialRating.takeIf { DisplayToggle.OFFICIAL_RATING in toggles },
                 description = dto.overview,
                 credits = credits,
                 descriptionLines = 3,
@@ -148,7 +161,7 @@ fun GlassEpisodeContent(
                 },
                 metadata = {
                     MetadataText(dto.metadataLine())
-                    dto.communityRating?.let { MetadataText("★ %.1f".format(it)) }
+                    dto.communityRating?.takeIf { DisplayToggle.COMMUNITY_RATING in toggles }?.let { MetadataText("★ %.1f".format(it)) }
                     badges.forEach { ProductBadge(it) }
                 },
             ) {
@@ -191,11 +204,12 @@ private fun MoreEpisodes(
     onLongClickEpisode: (Int, BaseItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rowState = rememberLazyListState()
-    LaunchedEffect(episodes.size, current.id) {
-        val i = episodes.indexOfFirst { it.id == current.id }
-        if (i > 0) rowState.scrollToItem(i)
-    }
+    // The row starts at the episode on show, so the first frame builds the right tiles.
+    val rowState =
+        key(current.id) {
+            val start = remember { episodes.indexOfFirst { it.id == current.id }.coerceAtLeast(0) }
+            rememberLazyListState(initialFirstVisibleItemIndex = start)
+        }
     GlassShelf(
         title = title,
         items = episodes,

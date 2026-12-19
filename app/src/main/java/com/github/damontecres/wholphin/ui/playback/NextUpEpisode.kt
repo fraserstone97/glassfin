@@ -184,7 +184,8 @@ private fun CountdownDisc(
     total: Duration?,
 ) {
     val measurer = rememberTextMeasurer()
-    val style = GlassType.Title3.bold
+    // Tabular figures, so the seconds hold still in the ring as they count down
+    val style = GlassType.Title3.bold.copy(fontFeatureSettings = "tnum")
     val counting = timeLeft != null && timeLeft > Duration.ZERO
     val fraction =
         if (counting && total != null && total > Duration.ZERO) {

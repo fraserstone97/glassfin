@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.nio.ByteBuffer
+import kotlin.random.Random
 
 class Hdr10PlusSeiFilterTest {
     @Test
@@ -186,6 +187,43 @@ class Hdr10PlusSeiFilterTest {
     }
 
     @Test
+    fun masksTheSeiAheadOfALargeSliceAndLeavesTheSliceByteIdentical() {
+        val slice = largeIdrSlice()
+        val accessUnit = annexB(audNal(), seiNal(seiMessage(4, HDR10_PLUS_PAYLOAD)), slice)
+        val payloadTypeIndex = START_CODE.size + audNal().size + START_CODE.size + 2
+
+        val (masked, result) = filterDirect(accessUnit)
+
+        assertEquals(1, masked)
+        assertArrayEquals(maskTypeByte(accessUnit, payloadTypeIndex), result)
+        val sliceStart = accessUnit.size - slice.size
+        assertArrayEquals(slice, result.copyOfRange(sliceStart, result.size))
+    }
+
+    @Test
+    fun leavesAnSeiAfterALargeSliceUntouched() {
+        // The decoder takes prefix SEI only ahead of the slices, so one after them is not masked
+        val accessUnit = annexB(audNal(), largeIdrSlice(), seiNal(seiMessage(4, HDR10_PLUS_PAYLOAD)))
+
+        val (masked, result) = filterDirect(accessUnit)
+
+        assertEquals(0, masked)
+        assertArrayEquals(accessUnit, result)
+    }
+
+    @Test
+    fun neverReadsIntoThePictureSlice() {
+        // Only the slice's header is in the buffer, while the size handed over claims a further
+        // megabyte, so walking any of the slice would read past the end of the buffer and throw
+        val head = annexB(audNal(), seiNal(seiMessage(4, HDR10_PLUS_PAYLOAD))) + START_CODE + IDR_SLICE_HEADER
+        val buffer = ByteBuffer.allocateDirect(head.size).put(head)
+
+        val masked = Hdr10PlusSeiFilter.maskHdr10PlusSeiMessages(buffer, 0, head.size + 1_000_000)
+
+        assertEquals(1, masked)
+    }
+
+    @Test
     fun maskingFilterKeepsTheAccessUnitSize() {
         val accessUnit = annexB(seiNal(seiMessage(4, HDR10_PLUS_PAYLOAD)), vclNal())
         val buffer = ByteBuffer.wrap(accessUnit.copyOf())
@@ -211,6 +249,11 @@ class Hdr10PlusSeiFilterTest {
         private val MASTERING_DISPLAY_PAYLOAD = ByteArray(24) { (it + 1).toByte() }
 
         private val CONTENT_LIGHT_LEVEL_PAYLOAD = byteArrayOf(0x03, 0xE8.toByte(), 0x01, 0xF4.toByte())
+
+        /** NAL unit header of an IDR picture slice (type 19, IDR_W_RADL) */
+        private val IDR_SLICE_HEADER = byteArrayOf(0x26, 0x01)
+
+        private const val SLICE_SEED = 7
 
         /** Encodes an SEI message with the ff-extended payload type and size coding of D.2.1 */
         private fun seiMessage(
@@ -261,6 +304,20 @@ class Hdr10PlusSeiFilterTest {
         /** A minimal access unit delimiter NAL unit (type 35) */
         private fun audNal(): ByteArray = byteArrayOf(0x46, 0x01, 0x50)
 
+        /**
+         * An IDR slice NAL unit with a megabyte of random payload, the size of a UHD I-frame.
+         * Start codes, each followed by an HDR10+ SEI, are planted through it, so a filter which
+         * kept walking past the slice header would find and mask them.
+         */
+        private fun largeIdrSlice(): ByteArray {
+            val body = Random(SLICE_SEED).nextBytes(1_000_000)
+            val planted = SHORT_START_CODE + seiNal(seiMessage(4, HDR10_PLUS_PAYLOAD))
+            for (at in 1_000 until body.size - planted.size step 97_003) {
+                planted.copyInto(body, at)
+            }
+            return IDR_SLICE_HEADER + body
+        }
+
         private fun annexB(vararg nals: ByteArray): ByteArray = nals.fold(byteArrayOf()) { acc, nal -> acc + START_CODE + nal }
 
         private fun maskTypeByte(
@@ -272,6 +329,16 @@ class Hdr10PlusSeiFilterTest {
             val buffer = ByteBuffer.wrap(data.copyOf())
             val masked = Hdr10PlusSeiFilter.maskHdr10PlusSeiMessages(buffer, 0, data.size)
             return masked to buffer.array()
+        }
+
+        /** As [filter], on a direct buffer like the decoder's own input buffers */
+        private fun filterDirect(data: ByteArray): Pair<Int, ByteArray> {
+            val buffer = ByteBuffer.allocateDirect(data.size).put(data)
+            val masked = Hdr10PlusSeiFilter.maskHdr10PlusSeiMessages(buffer, 0, data.size)
+            val result = ByteArray(data.size)
+            buffer.position(0)
+            buffer.get(result)
+            return masked to result
         }
     }
 }

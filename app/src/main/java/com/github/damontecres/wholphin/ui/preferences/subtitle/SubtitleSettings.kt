@@ -30,7 +30,6 @@ import com.github.damontecres.wholphin.ui.indexOfFirstOrNull
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.preferences.ConditionalPreferences
 import com.github.damontecres.wholphin.ui.preferences.PreferenceGroup
-import com.github.damontecres.wholphin.util.mpv.setPropertyColor
 import timber.log.Timber
 
 object SubtitleSettings {
@@ -364,56 +363,53 @@ object SubtitleSettings {
 
     fun SubtitlePreferences.calculateEdgeSize(density: Density): Float = with(density) { (edgeThickness / 2f).dp.toPx() }
 
+    /**
+     * Applies this style to MPV's subtitle renderer. [setProperty] sets one MPV property from its
+     * text form.
+     */
     fun SubtitlePreferences.applyToMpv(
         configuration: Configuration,
         density: Density,
+        setProperty: (String, String) -> Unit = MPVLib::setPropertyString,
     ) {
-        val fo = (fontOpacity / 100.0 * 255).toInt().shl(24)
         val fc = Color(combine(fontColor, fontOpacity))
         val bg = Color(combine(backgroundColor, backgroundOpacity))
         val edge = Color(combine(edgeColor, fontOpacity))
 
         // TODO weird, but seems to get the size to be very close to matching sizes between renderers
         val fontSizePx = with(density) { fontSize.sp.toPx() * .8 }.toInt()
-        MPVLib.setPropertyInt("sub-font-size", fontSizePx)
-        MPVLib.setPropertyColor("sub-color", fc)
-        MPVLib.setPropertyColor("sub-outline-color", edge)
+        setProperty("sub-font-size", fontSizePx.toString())
+        setProperty("sub-color", fc.mpvColor)
 
         val heightInPx = with(density) { configuration.screenHeightDp.dp.toPx() }
         val margin = (heightInPx * (margin.toFloat() / 100f) * .8).toInt()
-        MPVLib.setPropertyInt("sub-margin-y", margin)
+        setProperty("sub-margin-y", margin.toString())
         Timber.d("MPV subtitles: fontSizePx=%s, margin=$margin", fontSizePx, margin)
 
-        when (edgeStyle) {
-            EdgeStyle.EDGE_NONE,
-            EdgeStyle.UNRECOGNIZED,
-            -> {
-                MPVLib.setPropertyInt("sub-shadow-offset", 0)
-                MPVLib.setPropertyDouble("sub-outline-size", 0.0)
+        val edgeSizePx = calculateEdgeSize(density) * .8
+        val wrapBox = backgroundStyle == BackgroundStyle.BG_WRAP
+        // Only a solid edge gets an outline, as in ExoPlayer. The wrapping box is drawn from the
+        // outline instead (its colour, padded by the outline size), so it takes the background
+        // colour and keeps the edge size as its padding.
+        val outlineSizePx =
+            when {
+                wrapBox -> edgeSizePx
+                edgeStyle == EdgeStyle.EDGE_SOLID -> edgeSizePx
+                else -> 0.0
             }
-
-            EdgeStyle.EDGE_SOLID -> {
-                MPVLib.setPropertyInt("sub-shadow-offset", 0)
-                MPVLib.setPropertyDouble("sub-outline-size", 1.15)
-            }
-
-            EdgeStyle.EDGE_SHADOW -> {
-                MPVLib.setPropertyInt("sub-shadow-offset", 4)
-                MPVLib.setPropertyDouble("sub-outline-size", 0.0)
-            }
-        }
-        val outlineSizePx = calculateEdgeSize(density) * .8
-        MPVLib.setPropertyDouble("sub-outline-size", outlineSizePx)
+        setProperty("sub-outline-color", (if (wrapBox) bg else edge).mpvColor)
+        setProperty("sub-outline-size", outlineSizePx.toString())
+        setProperty("sub-shadow-offset", if (edgeStyle == EdgeStyle.EDGE_SHADOW) "4" else "0")
 
 //        if (fontBold) {
 //            MPVLib.setPropertyString("sub-font", "Roboto Bold")
 //        } else {
 //            MPVLib.setPropertyString("sub-font", "Roboto Regular")
 //        }
-        MPVLib.setPropertyBoolean("sub-bold", fontBold)
-        MPVLib.setPropertyBoolean("sub-italic", fontItalic)
+        setProperty("sub-bold", if (fontBold) "yes" else "no")
+        setProperty("sub-italic", if (fontItalic) "yes" else "no")
 
-        MPVLib.setPropertyColor("sub-back-color", bg)
+        setProperty("sub-back-color", bg.mpvColor)
         val borderStyle =
             when (backgroundStyle) {
                 BackgroundStyle.UNRECOGNIZED,
@@ -424,8 +420,11 @@ object SubtitleSettings {
 
                 BackgroundStyle.BG_BOXED -> "background-box"
             }
-        MPVLib.setPropertyString("sub-border-style", borderStyle)
+        setProperty("sub-border-style", borderStyle)
     }
+
+    /** MPV's colour form: red/green/blue/alpha, each 0 to 1. */
+    private val Color.mpvColor: String get() = "$red/$green/$blue/$alpha"
 }
 
 inline fun SubtitlePreferences.update(block: SubtitlePreferences.Builder.() -> Unit): SubtitlePreferences = toBuilder().apply(block).build()
