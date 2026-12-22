@@ -5,25 +5,36 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import com.github.damontecres.wholphin.mpv.MPVLib
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
 
 /**
- * Glassfin: "Audio Sync", for a show whose sound is out of step with its picture in the file
- * itself (a rip whose sound was put in late, say). Kept per show (or per film) and applied
- * to that show's episodes only, so everything else stays as it is.
+ * Glassfin: "Audio Sync", for an episode or film whose sound is out of step with its picture
+ * in the file itself (a rip whose sound was put in late, say). Kept for that one version, as
+ * episodes of the same show can differ, so everything else stays as it is.
  *
  * Positive [offsetMs] holds the picture back (voices late); negative brings it forward
  * (voices early). The sound itself is never touched.
  */
 object AudioSync {
-    /** The choices in the Audio menu, in ms. */
-    val choicesMs = listOf(-200, -160, -120, -80, -40, 0, 40, 80, 120, 160, 200, 250, 300, 400, 500)
+    /** What it can be set to, in ms. */
+    val rangeMs = -200..500
+
+    /** The choices in the Audio menu, in ms: fine enough to settle it by eye. */
+    val choicesMs = (rangeMs step 10).toList()
+
+    private val offset = MutableStateFlow(0)
+
+    /** The same as [offsetMs], for the Audio menu to follow. */
+    val offsetFlow: StateFlow<Int> = offset.asStateFlow()
 
     /** For the player playing now. Read by [AudioSyncSink] as it plays, so a change applies at once. */
-    @Volatile
-    var offsetMs: Int = 0
+    var offsetMs: Int
+        get() = offset.value
         set(value) {
-            field = value
+            offset.value = value
             if (mpvAttached) applyToMpv()
         }
 

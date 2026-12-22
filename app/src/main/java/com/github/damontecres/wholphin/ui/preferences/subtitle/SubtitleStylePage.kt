@@ -45,9 +45,8 @@ import com.github.damontecres.wholphin.preferences.resetSubtitles
 import com.github.damontecres.wholphin.preferences.updateInterfacePreferences
 import com.github.damontecres.wholphin.ui.findActivity
 import com.github.damontecres.wholphin.ui.preferences.PreferencesViewModel
-import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.calculateEdgeSize
+import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.edgeOverride
 import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.toSubtitleStyle
-import com.github.damontecres.wholphin.util.Media3SubtitleOverride
 import timber.log.Timber
 
 @OptIn(UnstableApi::class)
@@ -143,7 +142,7 @@ fun SubtitleStylePage(
                                         Cue.Builder().setText(text).build(),
                                     ),
                                 )
-                                Media3SubtitleOverride(prefs.calculateEdgeSize(density)).apply(it)
+                                prefs.edgeOverride(density).apply(it)
                             },
                             modifier =
                                 Modifier
@@ -168,6 +167,7 @@ fun SubtitleStylePage(
                             ),
                         )
                         it.setBottomPaddingFraction(prefs.margin.toFloat() / 100f)
+                        prefs.edgeOverride(density).apply(it)
                     },
                     modifier =
                         Modifier

@@ -48,7 +48,11 @@ import com.github.damontecres.wholphin.preferences.SkipSegmentBehavior
 import com.github.damontecres.wholphin.preferences.UserPreferences
 import com.github.damontecres.wholphin.preferences.enabled
 import com.github.damontecres.wholphin.preferences.updatePlaybackOverrides
+import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleLook
+import com.github.damontecres.wholphin.ui.preferences.subtitle.withLook
+import com.github.damontecres.wholphin.ui.preferences.subtitle.withSubtitleLook
 import com.github.damontecres.wholphin.util.audio.AudioSync
+import com.github.damontecres.wholphin.services.AudioSyncService
 import com.github.damontecres.wholphin.services.DatePlayedService
 import com.github.damontecres.wholphin.services.DeviceProfileService
 import com.github.damontecres.wholphin.services.ImageUrlService
@@ -181,6 +185,7 @@ class PlaybackViewModel
         private val imageUrlService: ImageUrlService,
         private val screensaverService: ScreensaverService,
         private val musicService: MusicService,
+        private val audioSyncService: AudioSyncService,
         @Assisted private val destination: Destination,
     ) : ViewModel(),
         Player.Listener,
@@ -223,13 +228,13 @@ class PlaybackViewModel
         var stereoMixActive: Boolean = false
             private set
 
-        /** Glassfin: the show (or film) Audio Sync is kept for, for what's playing now. */
+        /** Glassfin: the version (of an episode or film) playing now, which Audio Sync is kept for. */
         private var audioSyncKey: String? = null
 
-        /** Glassfin: Audio Sync changed during this playback, by show (the preferences read here are a snapshot). */
+        /** Glassfin: Audio Sync changed during this playback, by version (the preferences read here are a snapshot). */
         private val audioSyncChanged = mutableMapOf<String, Int>()
 
-        /** Glassfin: Audio Sync for this show, from the Audio menu; applies at once and is kept for the show. */
+        /** Glassfin: Audio Sync for this episode or film, from the Audio menu; applies at once and is kept for it. */
         fun setAudioSync(ms: Int) {
             AudioSync.offsetMs = ms
             val key = audioSyncKey ?: return
@@ -237,9 +242,45 @@ class PlaybackViewModel
             audioSyncChanged[key] = ms
             viewModelScope.launchIO {
                 userPreferencesService.updateAppPreferences { prefs ->
-                    prefs.updatePlaybackOverrides {
-                        if (ms == 0) removeAudioSyncMs(key) else putAudioSyncMs(key, ms)
-                    }
+                    // Off is kept too, so it wins over a measured value
+                    prefs.updatePlaybackOverrides { putAudioSyncMs(key, ms) }
+                }
+            }
+        }
+
+        /** Glassfin: the look picked during this playback (the preferences read here are a snapshot). */
+        private var pickedSubtitleLook = SubtitleLook.CUSTOM
+
+        private fun mpvSubtitleStyle() =
+            preferences.appPreferences.interfacePreferences.subtitlesPreferences.withLook(pickedSubtitleLook)
+
+        /** Glassfin: the subtitles' look, from the Subtitles menu; applies at once and is kept for everything. */
+        fun setSubtitleLook(look: SubtitleLook) {
+            pickedSubtitleLook = look
+            if (currentPlayer.value?.backend == PlayerBackend.MPV) {
+                updateDensity(Density(context.resources.displayMetrics.density))
+            }
+            viewModelScope.launchIO {
+                userPreferencesService.updateAppPreferences { it.withSubtitleLook(look) }
+            }
+        }
+
+        /** Glassfin: starts a version with the Audio Sync picked for it here, else the measured one, else none. */
+        private fun startAudioSync(id: String) {
+            val key = AudioSyncService.keyOf(id)
+            audioSyncKey = key
+            val picked =
+                audioSyncChanged[key]
+                    ?: preferences.appPreferences.playbackPreferences.overrides.audioSyncMsMap[key]
+            AudioSync.offsetMs = picked ?: 0
+            if (picked != null) return
+            val userId = serverRepository.currentUser?.id ?: return
+            // Alongside the start, so a slow answer never holds the film up
+            viewModelScope.launchIO {
+                val ms = audioSyncService.measuredMs(userId, key) ?: return@launchIO
+                if (audioSyncKey == key && key !in audioSyncChanged) {
+                    Timber.i("Audio Sync for %s: %d ms, as measured", key, ms)
+                    AudioSync.offsetMs = ms
                 }
             }
         }
@@ -694,13 +735,6 @@ class PlaybackViewModel
                 }
                 this@PlaybackViewModel.currentItem = playlistItem
                 this@PlaybackViewModel.itemId = item.id
-                // Glassfin: the show's own Audio Sync (episodes share their series'), else none
-                val syncKey = (item.data.seriesId ?: item.id).toString()
-                audioSyncKey = syncKey
-                AudioSync.offsetMs =
-                    audioSyncChanged[syncKey]
-                        ?: preferences.appPreferences.playbackPreferences.overrides.audioSyncMsMap[syncKey]
-                        ?: 0
 
                 val isLiveTv = item.type == BaseItemKind.TV_CHANNEL
                 // Glassfin: the item as fetched afresh while Up Next showed, if it was, so its
@@ -713,6 +747,7 @@ class PlaybackViewModel
                 val videoStream = choice.videoStream
                 val audioIndex = choice.audioIndex
                 val subtitleIndex = choice.subtitleIndex
+                startAudioSync(mediaSource?.id ?: item.id.toString())
 
                 if (mediaSource == null && !isLiveTv) {
                     showToast(
@@ -2304,7 +2339,7 @@ class PlaybackViewModel
                 viewModelScope.launchDefault {
                     val configuration = context.resources.configuration
                     val density = Density(context.resources.displayMetrics.density)
-                    preferences.appPreferences.interfacePreferences.subtitlesPreferences.applyToMpv(
+                    mpvSubtitleStyle().applyToMpv(
                         configuration,
                         density,
                     )
@@ -2319,7 +2354,7 @@ class PlaybackViewModel
                 if (availableCommands.contains(Player.COMMAND_PREPARE) && player is MpvPlayer) {
                     Timber.i("Applying density change for subtitle config to MPV")
                     val configuration = context.resources.configuration
-                    preferences.appPreferences.interfacePreferences.subtitlesPreferences.applyToMpv(
+                    mpvSubtitleStyle().applyToMpv(
                         configuration,
                         density,
                     )

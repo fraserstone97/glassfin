@@ -101,14 +101,17 @@ import com.github.damontecres.wholphin.ui.playback.overlay.SkipSegmentButton
 import com.github.damontecres.wholphin.ui.playback.overlay.playerSubtitle
 import com.github.damontecres.wholphin.ui.playback.overlay.rememberSeekBarState
 import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.applyTo
-import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.calculateEdgeSize
+import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings.edgeOverride
 import com.github.damontecres.wholphin.ui.tryRequestFocus
 import com.github.damontecres.wholphin.util.ExceptionHandler
 import com.github.damontecres.wholphin.util.LoadingState
-import com.github.damontecres.wholphin.util.Media3SubtitleOverride
+import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleLook
+import com.github.damontecres.wholphin.ui.preferences.subtitle.look
+import com.github.damontecres.wholphin.ui.preferences.subtitle.withLook
 import com.github.damontecres.wholphin.util.audio.AudioSync
 import com.github.damontecres.wholphin.util.audio.InAppStereoMix
 import io.github.peerless2012.ass.media.widget.AssSubtitleView
+import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.MediaStreamType
 import org.jellyfin.sdk.model.extensions.ticks
 import timber.log.Timber
@@ -327,8 +330,10 @@ fun PlaybackPageContent(
 
     // Glassfin: tvOS's "Enhance Dialogue" for surround sound the app mixes to stereo
     var enhanceDialogue by remember { mutableStateOf(InAppStereoMix.enhanceDialogue) }
-    // Glassfin: this show's Audio Sync (set as each item starts, so read it again when the item changes)
-    var audioSyncMs by remember(state.currentPlayback?.item?.id) { mutableStateOf(AudioSync.offsetMs) }
+    // Glassfin: Audio Sync for what's playing (a measured value can arrive just after it starts)
+    val audioSyncMs by AudioSync.offsetFlow.collectAsState()
+    // Glassfin: the look picked in the Subtitles menu (the preferences read here are a snapshot)
+    var subtitleLook by remember { mutableStateOf<SubtitleLook?>(null) }
     val onPlaybackActionClick: (PlaybackAction) -> Unit = {
         when (it) {
             is PlaybackAction.PlaybackSpeed -> {
@@ -388,8 +393,12 @@ fun PlaybackPageContent(
             }
 
             is PlaybackAction.SetAudioSync -> {
-                audioSyncMs = it.ms
                 viewModel.setAudioSync(it.ms)
+            }
+
+            is PlaybackAction.SetSubtitleLook -> {
+                subtitleLook = it.look
+                viewModel.setSubtitleLook(it.look)
             }
         }
     }
@@ -602,7 +611,7 @@ fun PlaybackPageContent(
             )
 
             val subtitleSettings =
-                remember(state.currentMediaInfo) {
+                remember(state.currentMediaInfo, subtitleLook) {
                     Timber.v("subtitle choice: ${state.currentMediaInfo.videoStream?.hdr}")
                     val useSeparate =
                         preferences.appPreferences.interfacePreferences.subtitlesPreferences.useSeparateHdr
@@ -610,7 +619,7 @@ fun PlaybackPageContent(
                         preferences.appPreferences.interfacePreferences.hdrSubtitlesPreferences
                     } else {
                         preferences.appPreferences.interfacePreferences.subtitlesPreferences
-                    }
+                    }.withLook(subtitleLook ?: SubtitleLook.CUSTOM)
                 }
             val subtitleImageOpacity =
                 remember(subtitleSettings) { subtitleSettings.imageSubtitleOpacity / 100f }
@@ -678,7 +687,7 @@ fun PlaybackPageContent(
                             // A new item can bring a different style (separate HDR style)
                             Timber.v("Applying subtitle style")
                             subtitleSettings.applyTo(subtitleView)
-                            Media3SubtitleOverride(subtitleSettings.calculateEdgeSize(density))
+                            subtitleSettings.edgeOverride(density)
                                 .apply(subtitleView)
                             appliedStyle[0] = subtitleSettings
                         }
@@ -686,7 +695,7 @@ fun PlaybackPageContent(
                         if (state.subtitleCues.size > cueCount[0]) {
                             Timber.i("Applying subtitle style to SubtitleView")
                             // The output creates a painter for each cue, so need to apply the changes when the number of cues increases
-                            Media3SubtitleOverride(subtitleSettings.calculateEdgeSize(density))
+                            subtitleSettings.edgeOverride(density)
                                 .apply(subtitleView)
                             cueCount[0] = state.subtitleCues.size
                         }
@@ -912,8 +921,10 @@ fun PlaybackPageContent(
                                 }?.channels ?: 0
                             viewModel.stereoMixActive && channels > 2
                         },
+                    subtitleLook =
+                        subtitleLook ?: preferences.appPreferences.interfacePreferences.subtitlesPreferences.look,
                     audioSyncMs = audioSyncMs,
-                    audioSyncFor = state.currentPlayback?.item?.data?.seriesName,
+                    audioSyncForEpisode = state.currentPlayback?.item?.type == BaseItemKind.EPISODE,
                 ),
             onDismissRequest = {
                 playbackDialog =

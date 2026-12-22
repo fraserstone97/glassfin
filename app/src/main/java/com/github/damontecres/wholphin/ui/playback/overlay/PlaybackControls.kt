@@ -2,6 +2,7 @@
 
 package com.github.damontecres.wholphin.ui.playback.overlay
 
+import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleLook
 import com.github.damontecres.wholphin.ui.playback.PlayerMenuPadding
 import com.github.damontecres.wholphin.ui.glass.GlassMenuRow
 import com.github.damontecres.wholphin.ui.glass.GlassMenuPanel
@@ -33,6 +34,7 @@ import com.github.damontecres.wholphin.ui.glass.asp
 import com.github.damontecres.wholphin.ui.glass.ap
 import com.github.damontecres.wholphin.ui.glass.GlassType
 import com.github.damontecres.wholphin.ui.glass.GlassIcons
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
 import com.github.damontecres.wholphin.ui.glass.GlassFocusState
 import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
 import com.github.damontecres.wholphin.ui.glass.GlassButton
@@ -164,7 +166,12 @@ sealed interface PlaybackAction {
         val on: Boolean,
     ) : PlaybackAction
 
-    /** Glassfin: Audio Sync for this show, in ms (positive holds the picture back). */
+    /** Glassfin: the subtitles' look, from the Subtitles menu. */
+    data class SetSubtitleLook(
+        val look: SubtitleLook,
+    ) : PlaybackAction
+
+    /** Glassfin: Audio Sync for this episode or film, in ms (positive holds the picture back). */
     data class SetAudioSync(
         val ms: Int,
     ) : PlaybackAction
@@ -195,8 +202,7 @@ fun PlaybackControls(
     seekBarInteractionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     endsAt: String? = null,
     extraButtons: @Composable RowScope.() -> Unit = {},
-    barAlpha: () -> Float = { 1f },
-    buttonsAlpha: () -> Float = { 1f },
+    fade: () -> Float = { 1f },
     barModifier: Modifier = Modifier,
     onDownFromButtons: (() -> Unit)? = null,
     scrubHooks: ScrubHooks = ScrubHooks.None,
@@ -236,7 +242,7 @@ fun PlaybackControls(
             modifier =
                 barModifier.fillMaxWidth().graphicsLayer {
                     compositingStrategy = CompositingStrategy.ModulateAlpha
-                    alpha = barAlpha()
+                    alpha = fade()
                 },
         )
         Row(
@@ -247,12 +253,10 @@ fun PlaybackControls(
                     .padding(top = 18.ap)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        val p = buttonsAlpha()
                         // Not clipped to the row while fading in: Play/Pause has focus and its
                         // plate reaches past the row's edges
                         compositingStrategy = CompositingStrategy.ModulateAlpha
-                        alpha = p
-                        translationY = (1f - p) * 12.ap.toPx()
+                        alpha = fade()
                     }
                     // Down from the bar comes back to the button last used (Play/Pause at first);
                     // Down from the buttons opens the chapters or queue row, as a swipe down on tvOS.
@@ -287,6 +291,7 @@ fun PlaybackControls(
                         player.seekTo(segment.endTicks.ticks.inWholeMilliseconds)
                     },
                     heightPx = 61,
+                    style = GlassStyle.Player,
                     onFocus = { controllerViewState.pulseControls() },
                 )
             }
@@ -414,7 +419,9 @@ fun SeekTimecodes(
         val positionSec = positionMs / 1000
         val remainingSec = ((durationMs - positionMs) / 1000).coerceAtLeast(0)
         val positionText = remember(positionSec) { clockTime(positionSec * 1000) }
-        val remainingText = remember(remainingSec) { "−" + clockTime(remainingSec * 1000) }
+        // Nothing until the length is known
+        val remainingText =
+            remember(remainingSec, durationMs > 0) { if (durationMs > 0) "−" + clockTime(remainingSec * 1000) else "" }
         val fraction = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
         var elapsedW by remember { mutableIntStateOf(0) }
         var remainingW by remember { mutableIntStateOf(0) }
@@ -474,6 +481,7 @@ fun LeftPlaybackButtons(
             },
             onFocus = onControllerInteraction,
             sizePx = PLAYER_CIRCLE,
+            style = GlassStyle.Player,
         )
     }
 }
@@ -498,6 +506,7 @@ fun RightPlaybackButtons(
             },
             onFocus = onControllerInteraction,
             sizePx = PLAYER_CIRCLE,
+            style = GlassStyle.Player,
         )
         GlassCircleButton(
             icon = GlassIcons.Speaker,
@@ -508,6 +517,7 @@ fun RightPlaybackButtons(
             },
             onFocus = onControllerInteraction,
             sizePx = PLAYER_CIRCLE,
+            style = GlassStyle.Player,
         )
     }
 }
@@ -547,6 +557,7 @@ fun PlaybackButtons(
                     },
                     onFocus = onControllerInteraction,
                     sizePx = PLAYER_CIRCLE,
+                    style = GlassStyle.Player,
                 )
             }
             JumpButton(
@@ -575,6 +586,7 @@ fun PlaybackButtons(
                 },
                 onFocus = onControllerInteraction,
                 sizePx = PLAYER_CIRCLE,
+                style = GlassStyle.Player,
             )
             JumpButton(
                 seconds = seekForward.inWholeSeconds,
@@ -595,6 +607,7 @@ fun PlaybackButtons(
                     },
                     onFocus = onControllerInteraction,
                     sizePx = PLAYER_CIRCLE,
+                    style = GlassStyle.Player,
                 )
             }
         }
@@ -620,6 +633,7 @@ private fun JumpButton(
             onClick = onClick,
             onFocus = onFocus,
             sizePx = PLAYER_CIRCLE,
+            style = GlassStyle.Player,
             state = state,
         )
         Canvas(Modifier.size(PLAYER_CIRCLE.ap)) {
@@ -684,6 +698,7 @@ fun PlaybackButton(
         onClick = onClick,
         onFocus = onControllerInteraction,
         sizePx = PLAYER_CIRCLE,
+        style = GlassStyle.Player,
         modifier = modifier,
     )
 }

@@ -91,7 +91,7 @@ enum class TileArt {
     /** 16:9 landscape: Thumb, else backdrop; episodes and extras their own still. */
     Landscape,
 
-    /** 16:9 for Continue Watching: episode still, else series thumb/backdrop. */
+    /** 16:9 for Continue Watching: the title card (for an episode, its show's), else [Landscape]. */
     UpNext,
 
     /** Full-screen backdrop. */
@@ -100,6 +100,14 @@ enum class TileArt {
     /** Transparent title logo. */
     Logo,
 }
+
+/** Whether [TileArt.UpNext] finds a title card (a Thumb, which carries the name) for this item. */
+fun BaseItem.hasTitleCard(): Boolean =
+    if (type == BaseItemKind.EPISODE) {
+        data.seriesThumbImageTag != null || data.parentThumbImageTag != null
+    } else {
+        data.imageTags?.get(ImageType.THUMB) != null
+    }
 
 /**
  * URL for an item's art, sized for where it's drawn ([w]×[h] real px) at Glassfin's quality.
@@ -142,10 +150,18 @@ fun ImageUrlService.glassUrl(
         }
 
         TileArt.UpNext -> {
-            if (item.type == BaseItemKind.EPISODE && dto.imageTags?.get(ImageType.PRIMARY) != null) {
-                url(dto.id, ImageType.PRIMARY, dto.imageTags?.get(ImageType.PRIMARY))
-            } else {
-                glassUrl(item, TileArt.Landscape, w, h)
+            when {
+                item.type == BaseItemKind.EPISODE && dto.seriesId != null && dto.seriesThumbImageTag != null -> {
+                    url(dto.seriesId, ImageType.THUMB, dto.seriesThumbImageTag)
+                }
+
+                item.type == BaseItemKind.EPISODE && dto.parentThumbItemId != null && dto.parentThumbImageTag != null -> {
+                    url(dto.parentThumbItemId, ImageType.THUMB, dto.parentThumbImageTag)
+                }
+
+                else -> {
+                    glassUrl(item, TileArt.Landscape, w, h)
+                }
             }
         }
 

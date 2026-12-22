@@ -79,6 +79,7 @@ class HomeDataService
         private val latestNextUpService: LatestNextUpService,
         private val imageUrlService: ImageUrlService,
         private val suggestionService: SuggestionService,
+        private val mewsPicks: MewsPicksService,
     ) {
         private val _homeRowsReady = MutableStateFlow(false)
 
@@ -688,6 +689,16 @@ class HomeDataService
                             message = "Unsupported type ${library.collectionType}",
                         )
                     }
+                }
+
+                is HomeRowConfig.MewsPick -> {
+                    val picks = mewsPicks.slot(userDto.id, row.slot, limit)
+                    Success(
+                        title = StringStringProvider(picks?.title.orEmpty()),
+                        items = picks?.items.orEmpty().map { BaseItem(it, row.viewOptions.useSeries) },
+                        viewOptions = row.viewOptions,
+                        rowType = row,
+                    )
                 }
 
                 is HomeRowConfig.CustomEndpoint -> {

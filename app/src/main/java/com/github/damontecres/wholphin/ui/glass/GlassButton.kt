@@ -19,8 +19,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -41,6 +43,12 @@ enum class GlassStyle {
 
     /** The same glass on an already-dark glass panel (sidebar, menus). */
     GlassDark,
+
+    /** Buttons over a page's art, as the Apple TV app's: near-black, see-through and set into the picture. */
+    Inset,
+
+    /** The player's controls over video: tvOS's smoky dark glass with a fine light edge. */
+    Player,
 
     /** Apple's default button: white 10 %. */
     Plain,
@@ -73,6 +81,14 @@ fun Modifier.glassBody(
             when (style) {
                 GlassStyle.Glass -> GlassPaint(size, r, GlassWeight.Control, 1.5f * px)
                 GlassStyle.GlassDark -> GlassPaint(size, r, GlassWeight.ControlDark, 1.5f * px)
+                else -> null
+            }
+        // Dark glass: its fill and its edge. Set in, the light falls the other way: darkest under
+        // the top edge, with the bottom edge catching it.
+        val dark =
+            when (style) {
+                GlassStyle.Player -> verticalFade(size, PlayerGlass, PlayerGlass) to verticalFade(size, Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.16f))
+                GlassStyle.Inset -> verticalFade(size, InsetTop, InsetBottom) to verticalFade(size, Color.White.copy(alpha = 0.15f), Color.White.copy(alpha = 0.28f))
                 else -> null
             }
         onDrawWithContent {
@@ -112,6 +128,25 @@ fun Modifier.glassBody(
                     }
                 }
 
+                GlassStyle.Player, GlassStyle.Inset -> {
+                    if (dark != null && state.focus < 1f) {
+                        val rest = 1f - state.focus
+                        val line = 1.5f * px
+                        drawRoundRect(dark.first, Offset.Zero, size, CornerRadius(r), alpha = rest)
+                        drawRoundRect(
+                            dark.second,
+                            Offset(line / 2f, line / 2f),
+                            Size(size.width - line, size.height - line),
+                            CornerRadius(r - line / 2f),
+                            alpha = rest,
+                            style = Stroke(line),
+                        )
+                    }
+                    if (state.focus > 0f) {
+                        drawRoundRect(plateColor, Offset(-grow, -grow), Size(w, h), CornerRadius(rr), alpha = state.focus)
+                    }
+                }
+
                 GlassStyle.Plain -> {
                     drawRoundRect(
                         GlassColors.ButtonIdle,
@@ -137,6 +172,19 @@ fun Modifier.glassBody(
             drawContent()
         }
     }
+
+/** The player's buttons at rest, matched to an Apple TV: dark enough to read over any picture. */
+private val PlayerGlass = Color(0xFF26282B).copy(alpha = 0.70f)
+
+/** The Apple TV app's buttons over art at rest. */
+private val InsetTop = Color(0xFF0E0F11).copy(alpha = 0.76f)
+private val InsetBottom = Color(0xFF1B1C1F).copy(alpha = 0.64f)
+
+private fun verticalFade(
+    size: Size,
+    top: Color,
+    bottom: Color,
+): Brush = Brush.verticalGradient(listOf(top, bottom), startY = 0f, endY = size.height)
 
 /** Text and glyph colour on a control: white at rest, black on the focused plate. */
 fun GlassFocusState.contentColor(

@@ -115,8 +115,9 @@ private fun TitlePlaceholder(
 }
 
 /**
- * Continue Watching / Up Next tile: 16:9 art (episode still or the show's art), progress bar,
- * and title + "S2, E3 · 24 min left" under it, always shown.
+ * Continue Watching / Up Next tile, as the Apple TV app's: the title card, with "S2, E3 · 24 min"
+ * and the progress on it. Nothing under it: the card carries the name (written on the tile when
+ * there's no card).
  */
 @Composable
 fun UpNextTile(
@@ -137,21 +138,30 @@ fun UpNextTile(
         onClick = onClick,
         onLongClick = onLongClick,
         onFocus = onFocus,
-        caption = title,
-        subcaption = item.upNextSubtitle() ?: item.data.productionYear?.toString(),
-        captionAlways = true,
         description = listOfNotNull(title, item.upNextSubtitle()).joinToString(", "),
         focusRequester = focusRequester,
         modifier = modifier,
         fill = false,
     ) {
-        Box(Modifier.fillMaxSize().progressBar(item.progressFraction())) {
-            if (url != null) GlassImage(url, placeholder = GlassColors.Placeholder, decodeSize = artSize) else TitlePlaceholder(title)
+        Box(Modifier.fillMaxSize()) {
+            if (url != null) {
+                GlassImage(url, placeholder = GlassColors.Placeholder, decodeSize = artSize, transformations = FootBlurred)
+            } else {
+                TitlePlaceholder(title)
+            }
+            TileFooter(
+                text = item.upNextSubtitle(),
+                progress = item.progressFraction(),
+                title = title.takeIf { url != null && !item.hasTitleCard() },
+            )
         }
     }
 }
 
-/** A 2:3 poster; its title fades in under it on focus (Apple's "title only" style). */
+/**
+ * A 2:3 poster. No title under it: the poster carries its own (or [TitlePlaceholder] does). Only
+ * collections show theirs, on focus, as some of their posters are just a photo of the director.
+ */
 @Composable
 fun PosterTile(
     item: BaseItem,
@@ -160,20 +170,21 @@ fun PosterTile(
     onFocus: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
-    showCaption: Boolean = true,
 ) {
     val imageUrlService = LocalImageUrlService.current
     val shape = LockupShape.Poster
     val artSize = shape.artSize(LocalDensity.current.density)
     val url = remember(item.id, artSize) { imageUrlService.glassUrl(item, TileArt.Poster, artSize.width, artSize.height) }
     val title = item.tileTitle()
+    val collection = item.type == BaseItemKind.BOX_SET
     Lockup(
         shape = shape,
         onClick = onClick,
         onLongClick = onLongClick,
         onFocus = onFocus,
-        caption = if (showCaption) title else null,
-        reserveCaption = showCaption,
+        // Without a poster the name is on the tile already; the room stays, to keep the row level.
+        caption = title.takeIf { collection && url != null },
+        reserveCaption = collection,
         description = title,
         focusRequester = focusRequester,
         modifier = modifier,
@@ -182,7 +193,7 @@ fun PosterTile(
         Box(Modifier.fillMaxSize().progressBar(item.progressFraction().takeIf { item.type == BaseItemKind.MOVIE })) {
             when {
                 url != null -> GlassImage(url, placeholder = GlassColors.Placeholder, decodeSize = artSize)
-                item.type == BaseItemKind.BOX_SET -> PosterMosaic(item, title, artSize)
+                collection -> PosterMosaic(item, title, artSize)
                 else -> TitlePlaceholder(title)
             }
         }
@@ -261,7 +272,10 @@ private fun PosterMosaic(
     }
 }
 
-/** A 16:9 tile for anything else (genres, collections, extras), caption on focus. */
+/**
+ * A 16:9 tile for anything else (genres, collections, extras), caption on focus; a film or show
+ * with a title card needs none, and only keeps the room so its shelf stays level.
+ */
 @Composable
 fun LandscapeTile(
     item: BaseItem,
@@ -270,7 +284,10 @@ fun LandscapeTile(
     onFocus: () -> Unit,
     modifier: Modifier = Modifier,
     shape: LockupShape = LockupShape.Landscape,
-    caption: String? = item.tileTitle(),
+    caption: String? =
+        item.tileTitle().takeUnless {
+            (item.type == BaseItemKind.MOVIE || item.type == BaseItemKind.SERIES) && item.hasTitleCard()
+        },
     focusRequester: FocusRequester? = null,
     art: TileArt = TileArt.Landscape,
 ) {
@@ -283,6 +300,7 @@ fun LandscapeTile(
         onLongClick = onLongClick,
         onFocus = onFocus,
         caption = caption,
+        reserveCaption = true,
         description = caption ?: item.tileTitle(),
         focusRequester = focusRequester,
         modifier = modifier,
@@ -303,7 +321,8 @@ fun LandscapeTile(
 fun PlaceholderTile(
     shape: LockupShape,
     modifier: Modifier = Modifier,
-    reserveCaption: Boolean = true,
+    /** Room for a caption: every tile keeps it but posters, which have none. */
+    reserveCaption: Boolean = shape != LockupShape.Poster,
     extraHeightPx: Int = 0,
 ) {
     Column(modifier = modifier.width(shape.w.ap)) {

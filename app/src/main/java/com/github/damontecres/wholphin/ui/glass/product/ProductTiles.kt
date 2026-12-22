@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -16,27 +17,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.github.damontecres.wholphin.data.ExtrasItem
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Chapter
 import com.github.damontecres.wholphin.data.model.Person
-import com.github.damontecres.wholphin.data.model.Trailer
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
+import com.github.damontecres.wholphin.ui.timeRemaining
+import com.github.damontecres.wholphin.ui.glass.FootBlurred
 import com.github.damontecres.wholphin.ui.glass.GlassColors
+import com.github.damontecres.wholphin.ui.glass.GlassFocusState
 import com.github.damontecres.wholphin.ui.glass.GlassImage
 import com.github.damontecres.wholphin.ui.glass.GlassType
 import com.github.damontecres.wholphin.ui.glass.Lockup
 import com.github.damontecres.wholphin.ui.glass.LockupShape
 import com.github.damontecres.wholphin.ui.glass.PersonPicture
 import com.github.damontecres.wholphin.ui.glass.TileArt
+import com.github.damontecres.wholphin.ui.glass.TileFooter
 import com.github.damontecres.wholphin.ui.glass.ap
 import com.github.damontecres.wholphin.ui.glass.artSize
 import com.github.damontecres.wholphin.ui.glass.formatRuntime
@@ -44,12 +52,20 @@ import com.github.damontecres.wholphin.ui.glass.glassUrl
 import com.github.damontecres.wholphin.ui.glass.progressBar
 import com.github.damontecres.wholphin.ui.glass.progressFraction
 import com.github.damontecres.wholphin.ui.glass.semibold
+import coil3.transform.Transformation
 import org.jellyfin.sdk.model.extensions.ticks
 
-/** Height under an episode still for Apple's episode text (tag, title, two lines, duration). */
-const val EPISODE_TEXT_H = 18 + 28 + 36 + 2 * 30 + 6 + 28
+/** The gap under a still, and the inset of the text in its card. */
+private const val EPISODE_CARD_GAP = 12
+private const val EPISODE_CARD_PAD = 14
 
-/** Apple's episode lockup: the still, then "EPISODE 3", title, two lines of description, "54 min". */
+/** Height under an episode still for Apple's episode card (tag, title, two lines, date). */
+const val EPISODE_TEXT_H = EPISODE_CARD_GAP + 2 * EPISODE_CARD_PAD + 28 + 36 + 2 + 2 * 30 + 6 + 28
+
+/**
+ * Apple's episode lockup: the still with its length (and progress) on it, then "EPISODE 3", title,
+ * two lines of description and the date, on a pale card while the episode has focus.
+ */
 @Composable
 fun EpisodeTile(
     item: BaseItem,
@@ -64,9 +80,11 @@ fun EpisodeTile(
     val artSize = shape.artSize(LocalDensity.current.density)
     val url = remember(item.id, artSize) { imageUrlService.glassUrl(item, TileArt.Landscape, artSize.width, artSize.height) }
     val dto = item.data
+    val state = remember { GlassFocusState() }
     Column(modifier = modifier.width(shape.w.ap)) {
         Lockup(
             shape = shape,
+            state = state,
             onClick = onClick,
             onLongClick = onLongClick,
             onFocus = onFocus,
@@ -75,12 +93,27 @@ fun EpisodeTile(
             focusRequester = focusRequester,
             fill = false,
         ) {
-            Box(Modifier.fillMaxSize().progressBar(item.progressFraction())) {
-                TileArtOrGrey(url, GlassColors.Placeholder, decodeSize = artSize)
+            Box(Modifier.fillMaxSize()) {
+                TileArtOrGrey(url, GlassColors.Placeholder, decodeSize = artSize, transformations = FootBlurred)
+                val started = (dto.userData?.playbackPositionTicks ?: 0) > 0
+                TileFooter(
+                    text = formatRuntime(dto.timeRemaining?.takeIf { started } ?: dto.runTimeTicks?.ticks),
+                    progress = item.progressFraction(),
+                )
                 if (item.played) WatchedMark(Modifier.align(Alignment.TopEnd).padding(14.ap))
             }
         }
-        Column(modifier = Modifier.padding(top = 18.ap)) {
+        Column(
+            modifier =
+                Modifier
+                    .padding(top = EPISODE_CARD_GAP.ap)
+                    .graphicsLayer { translationY = shape.halfHeightGrowth * state.lift * density / 2f }
+                    .fillMaxWidth()
+                    .drawBehind {
+                        val f = state.focus
+                        if (f > 0f) drawRoundRect(Color.White, cornerRadius = CornerRadius(20f * density / 2f), alpha = 0.14f * f)
+                    }.padding(horizontal = 18.ap, vertical = EPISODE_CARD_PAD.ap),
+        ) {
             val tag =
                 when {
                     dto.indexNumber == null -> "SPECIAL"
@@ -104,9 +137,8 @@ fun EpisodeTile(
                 minLines = 2,
                 modifier = Modifier.padding(top = 2.ap),
             )
-            val runtime = formatRuntime(dto.runTimeTicks?.ticks)
             Text(
-                text = runtime ?: "",
+                text = dto.premiereDate?.appleDate() ?: "",
                 style = GlassType.Caption3,
                 color = GlassColors.LabelSecondary,
                 maxLines = 1,
@@ -183,10 +215,11 @@ private fun String.sized(
 private fun TileArtOrGrey(
     url: String?,
     grey: Color,
-    decodeSize: androidx.compose.ui.unit.IntSize? = null,
+    decodeSize: IntSize? = null,
+    transformations: List<Transformation> = emptyList(),
 ) {
     if (url != null) {
-        GlassImage(url, placeholder = grey, decodeSize = decodeSize)
+        GlassImage(url, placeholder = grey, decodeSize = decodeSize, transformations = transformations)
     } else {
         Box(Modifier.fillMaxSize().background(grey))
     }
@@ -332,35 +365,3 @@ fun RatingCard(
         }
     }
 }
-
-/**
- * Wholphin's Trailer button as a glass circle: one trailer plays at once (a local one in the
- * player, a YouTube one in the YouTube app, as Wholphin does); several open a menu to pick from.
- */
-@Composable
-fun TrailerCircleButton(
-    trailers: List<Trailer>,
-    trailerOnClick: (Trailer) -> Unit,
-) {
-    if (trailers.isEmpty()) return
-    var choosing by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    com.github.damontecres.wholphin.ui.glass.GlassCircleButton(
-        icon = com.github.damontecres.wholphin.ui.glass.GlassIcons.Film,
-        description = if (trailers.size == 1) "Trailer" else "Trailers",
-        onClick = {
-            if (trailers.size == 1) trailerOnClick(trailers.first()) else choosing = true
-        },
-        sizePx = 66,
-    )
-    if (choosing) {
-        com.github.damontecres.wholphin.ui.components.TrailerDialog(
-            onDismissRequest = { choosing = false },
-            trailers = trailers,
-            onClick = {
-                choosing = false
-                trailerOnClick(it)
-            },
-        )
-    }
-}
-

@@ -13,6 +13,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalDensity
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
 import com.github.damontecres.wholphin.ui.glass.GlassButton
 import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
 import com.github.damontecres.wholphin.ui.glass.GlassIcons
@@ -161,24 +162,28 @@ fun GlassCollectionContent(
                 },
             ) {
                 GlassButton(
+                    style = GlassStyle.Inset,
                     text = "Play",
                     icon = Icons.Filled.PlayArrow,
                     onClick = { playAllOnClick(false) },
                     focusRequester = playFocus,
                 )
                 GlassCircleButton(
+                    style = GlassStyle.Inset,
                     icon = GlassIcons.Shuffle,
                     description = "Shuffle",
                     onClick = { playAllOnClick(true) },
                     sizePx = 66,
                 )
                 GlassCircleButton(
+                    style = GlassStyle.Inset,
                     icon = if (collection.favorite) Icons.Filled.Check else Icons.Filled.Add,
                     description = if (collection.favorite) "In Favourites" else "Add to Favourites",
                     onClick = favoriteOnClick,
                     sizePx = 66,
                 )
                 GlassCircleButton(
+                    style = GlassStyle.Inset,
                     icon = GlassIcons.MoreHoriz,
                     description = "More",
                     onClick = moreOnClick,

@@ -263,10 +263,10 @@ private fun SeekBarDisplay(
                 val top = (size.height - h) / 2
                 val r = CornerRadius(h / 2)
                 val w = size.width
-                drawRoundRect(Color.White.copy(alpha = 0.22f), Offset(0f, top), Size(w, h), r)
+                drawRoundRect(Color.White.copy(alpha = 0.38f), Offset(0f, top), Size(w, h), r)
                 if (bufferedProgress > 0f) {
                     val bw = (w * bufferedProgress.coerceIn(0f, 1f)).coerceAtLeast(h)
-                    drawRoundRect(Color.White.copy(alpha = 0.2f), Offset(0f, top), Size(bw, h), r)
+                    drawRoundRect(Color.White.copy(alpha = 0.12f), Offset(0f, top), Size(bw, h), r)
                 }
                 val px = w * progress.coerceIn(0f, 1f)
                 drawRoundRect(Color.White.copy(alpha = 0.92f), Offset(0f, top), Size(px.coerceAtLeast(h), h), r)

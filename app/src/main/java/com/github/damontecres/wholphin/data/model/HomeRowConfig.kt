@@ -201,6 +201,21 @@ sealed interface HomeRowConfig {
      * Headers/Query are a list of [KeyValueEntry] (not a Map) because the server-side plugin
      * config is persisted as XML, which doesn't support IDictionary.
      */
+    /**
+     * Glassfin: the [slot]th of the person's Mews suggestion rows (Top Picks, Because You Watched,
+     * themed rows, Watch Again), worked out on the server; see MewsPicksService. Home leaves
+     * [com.github.damontecres.wholphin.services.MewsPicksService.SLOTS] of these under Recently
+     * Added, and a slot the person has no row for stays hidden.
+     */
+    @Serializable
+    @SerialName("MewsPick")
+    data class MewsPick(
+        val slot: Int,
+        override val viewOptions: HomeRowViewOptions = HomeRowViewOptions(),
+    ) : HomeRowConfig {
+        override fun updateViewOptions(viewOptions: HomeRowViewOptions): MewsPick = this.copy(viewOptions = viewOptions)
+    }
+
     @Serializable
     @SerialName("CustomEndpoint")
     data class CustomEndpoint(

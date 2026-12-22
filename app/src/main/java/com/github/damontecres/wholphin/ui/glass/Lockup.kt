@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.nativeKeyCode
@@ -78,15 +79,21 @@ class GlassFocusState {
     internal val focusAnim = Animatable(0f)
     internal val pressAnim = Animatable(0f)
 
-    /** A tile's lift (0..1, past 1 for a moment as the spring overshoots); sizes only. */
+    /** A tile's lift (0..1); sizes only. */
     internal val liftAnim = Animatable(0f)
 
-    /** Glass Home's arrival push and wall bump, in Apple px. */
-    internal val pushX = Animatable(0f)
-    internal val pushY = Animatable(0f)
+    /**
+     * How far a tile leans, -1..1 across and down: towards the side focus came from as it arrives,
+     * settling level. Tilts the tile, shifts it slightly and slides its light the other way.
+     */
+    internal val leanX = Animatable(0f)
+    internal val leanY = Animatable(0f)
 
     /** 0..1 focus progress. */
     val focus: Float get() = focusAnim.value
+
+    /** 0..1 lift of a tile, which falls more slowly than [focus]. */
+    val lift: Float get() = liftAnim.value
 
     /** 0..1 press progress. */
     val press: Float get() = pressAnim.value
@@ -209,9 +216,9 @@ object PressAnchor {
 /**
  * Focus wiring shared by every Glassfin control: animates [state] in Apple's timing, plays the
  * move tick (panned by where the control is), and reports [onFocus]. With [tilt] (tiles) it also
- * moves as Glass Home's tiles do: the lift springs up with a small overshoot, the tile arrives
- * with a push from the direction the remote moved, eases back down more slowly than the next one
- * rises, and leans towards a press that has nowhere to go.
+ * moves as the Apple TV app's tiles do: a quick pop with no bounce, arriving tilted away from the
+ * direction the remote moved and swaying level, easing back down more slowly than the next one
+ * rises, and leaning towards a press that has nowhere to go.
  */
 @Composable
 fun Modifier.glassFocus(
@@ -231,16 +238,16 @@ fun Modifier.glassFocus(
     LaunchedEffect(state.isFocused) {
         if (state.isFocused) {
             launch { state.focusAnim.animateTo(1f, tween(inMs, easing = GlassMotion.EaseIn)) }
-            if (tilt) launch { state.liftAnim.animateTo(1f, if (GlassInput.repeating) LiftSpringFast else LiftSpring) }
+            if (tilt) launch { state.liftAnim.animateTo(1f, tween(inMs, easing = GlassMotion.EaseIn)) }
         } else {
             // A control that is already at rest starts nothing: this also runs when each one is
             // first composed, which is every tile of every shelf as a page opens.
             if (state.pressAnim.isMoved()) launch { state.pressAnim.snapTo(0f) }
             if (tilt) {
-                val ease = tween<Float>(if (GlassInput.repeating) 220 else 420, easing = GlassMotion.EaseOut)
+                val ease = tween<Float>(outMs, easing = GlassMotion.EaseOut)
                 settle(state.liftAnim, ease)
-                settle(state.pushX, ease)
-                settle(state.pushY, ease)
+                settle(state.leanX, ease)
+                settle(state.leanY, ease)
             }
             if (state.focusAnim.isMoved()) state.focusAnim.animateTo(0f, tween(outMs, easing = GlassMotion.EaseOut))
         }
@@ -264,8 +271,8 @@ fun Modifier.glassFocus(
                             scope.launch {
                                 delay(70)
                                 if (state.isFocused) {
-                                    launch { state.pushX.bump(dx * BUMP_PX) }
-                                    launch { state.pushY.bump(dy * BUMP_PX) }
+                                    launch { state.leanX.bump(dx * BUMP_LEAN) }
+                                    launch { state.leanY.bump(dy * BUMP_LEAN) }
                                 }
                             }
                         }
@@ -293,16 +300,16 @@ fun Modifier.glassFocus(
                         }
                     GlassSounds.move(context, x)
                     if (tilt && !GlassInput.repeating) {
-                        // Arrives with a push from where the remote moved, settled by the lift spring.
+                        // Arrives leaning back towards where the remote came from, and eases level.
                         val dx = GlassInput.dirX
                         val dy = GlassInput.dirY
                         scope.launch {
-                            state.pushX.snapTo(-dx * PUSH_PX)
-                            state.pushX.animateTo(0f, LiftSpring)
+                            state.leanX.snapTo(-dx.toFloat())
+                            state.leanX.animateTo(0f, SwaySpring)
                         }
                         scope.launch {
-                            state.pushY.snapTo(-dy * PUSH_PX)
-                            state.pushY.animateTo(0f, LiftSpring)
+                            state.leanY.snapTo(-dy.toFloat())
+                            state.leanY.animateTo(0f, SwaySpring)
                         }
                     }
                 }
@@ -310,16 +317,22 @@ fun Modifier.glassFocus(
         }
 }
 
-/**
- * Glass Home's tile lift (its Spring(0.72, 10) over 450 ms): 90 % in about 120 ms, a 4 %
- * overshoot, settled by 300 ms. Held arrows rise over 250 ms instead.
- */
-private val LiftSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 494f)
-private val LiftSpringFast = spring<Float>(dampingRatio = 0.72f, stiffness = 1600f)
+/** The arrival: eases level in about a third of a second and stops there, with no wobble. */
+private val SwaySpring = spring<Float>(dampingRatio = 1f, stiffness = 300f)
 
-/** Glass Home's arrival push (5 dp) and wall lean (4 dp), in Apple px. */
-private const val PUSH_PX = 10f
-private const val BUMP_PX = 8f
+/** A press into a wall leans this much. */
+private const val BUMP_LEAN = 0.8f
+
+/** A full lean: half tvOS's tilt (5.6 degrees was too lively here), seen from 700 px, a slight shift with it, in Apple px. */
+private const val LEAN_DEGREES = 2.8f
+private const val LEAN_SHIFT_PX = 2f
+private const val LEAN_CAMERA_PX = 700f
+
+/** How far a full lean slides the light on a tile, as a fraction of its width and height. */
+private const val LEAN_LIGHT = 0.14f
+
+/** The bright edge of a focused tile, of [rimBrush]'s full strength. */
+private const val TILE_RIM = 0.45f
 
 /** True unless the value rests at 0 with nothing moving it (a running spring may pass 0). */
 private fun Animatable<Float, *>.isMoved(): Boolean = value != 0f || isRunning
@@ -408,8 +421,14 @@ fun Lockup(
                         val s = 1f + (growthScale - 1f) * g
                         scaleX = s
                         scaleY = s
-                        translationX = state.pushX.value * px
-                        translationY = state.pushY.value * px
+                        val lx = state.leanX.value
+                        val ly = state.leanY.value
+                        translationX = lx * LEAN_SHIFT_PX * px
+                        translationY = ly * LEAN_SHIFT_PX * px
+                        rotationY = lx * LEAN_DEGREES
+                        rotationX = -ly * LEAN_DEGREES
+                        // Counted in 72 px units, as android.graphics.Camera does.
+                        cameraDistance = LEAN_CAMERA_PX * px / 72f
                     }.drawBehind {
                         if (!GlassDebug.skip("shadows")) drawLockupShadow(radiusPx * px, state.liftAnim.value.coerceIn(0f, 1f), px)
                     },
@@ -442,9 +461,11 @@ fun Lockup(
                                 val f = state.focus
                                 if (f > 0f) {
                                     // Specular: Apple's 10 % blob above the top edge.
-                                    drawRect(spec, alpha = 0.10f * f)
+                                    val sx = -state.leanX.value * LEAN_LIGHT * size.width
+                                    val sy = -state.leanY.value * LEAN_LIGHT * size.height
+                                    translate(sx, sy) { drawRect(spec, Offset(-sx, -sy), size, alpha = 0.10f * f) }
                                     drawRoundRect(
-                                        rim ?: rimBrush(size, r, 0.9f).also { rim = it },
+                                        rim ?: rimBrush(size, r, TILE_RIM).also { rim = it },
                                         Offset(1f * px, 1f * px),
                                         Size(size.width - 2f * px, size.height - 2f * px),
                                         CornerRadius(max(0f, r - px)),

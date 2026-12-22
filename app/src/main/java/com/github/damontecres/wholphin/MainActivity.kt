@@ -689,6 +689,8 @@ class MainActivityViewModel
             appUpgradeHandler.applyGlassfinDolbyVisionDefaults()
             appUpgradeHandler.applyGlassfinThemeMusicOff()
             appUpgradeHandler.applyGlassfinOneClickPause()
+            appUpgradeHandler.applyGlassfinYellowSubtitles()
+            appUpgradeHandler.applyGlassfinSubtitleLooks()
             appUpgradeHandler.applyGlassfinNoLimitBitrate()
         }
 

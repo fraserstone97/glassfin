@@ -104,6 +104,7 @@ private fun HomeRowConfig.changesWithWatching(includeFavorites: Boolean): Boolea
         is HomeRowConfig.ContinueWatchingCombined,
         is HomeRowConfig.RecentlyAdded,
         is HomeRowConfig.TvPrograms,
+        is HomeRowConfig.MewsPick,
         -> true
 
         is HomeRowConfig.Favorite -> includeFavorites

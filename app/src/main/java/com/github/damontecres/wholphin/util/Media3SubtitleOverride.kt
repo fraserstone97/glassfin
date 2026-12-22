@@ -1,5 +1,6 @@
 package com.github.damontecres.wholphin.util
 
+import android.text.TextPaint
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.SubtitleView
@@ -12,6 +13,9 @@ import java.lang.reflect.Field
 @OptIn(UnstableApi::class)
 class Media3SubtitleOverride(
     val outlineThicknessPx: Float,
+    val shadowOffsetPx: Float,
+    val shadowRadiusPx: Float,
+    val letterSpacingEm: Float,
 ) {
     companion object {
         private lateinit var outputField: Field
@@ -19,6 +23,9 @@ class Media3SubtitleOverride(
         private lateinit var paintersField: Field
         private lateinit var classSubtitlePainter: Class<*>
         private lateinit var outlineWidthField: Field
+        private lateinit var shadowOffsetField: Field
+        private lateinit var shadowRadiusField: Field
+        private lateinit var textPaintField: Field
 
         var initialized: Boolean
             private set
@@ -31,6 +38,12 @@ class Media3SubtitleOverride(
                 paintersField = classCanvasSubtitleOutput.getDeclaredField("painters")
                 classSubtitlePainter = Class.forName("androidx.media3.ui.SubtitlePainter")
                 outlineWidthField = classSubtitlePainter.getDeclaredField("outlineWidth")
+                shadowOffsetField = classSubtitlePainter.getDeclaredField("shadowOffset")
+                shadowRadiusField = classSubtitlePainter.getDeclaredField("shadowRadius")
+                textPaintField = classSubtitlePainter.getDeclaredField("textPaint")
+                shadowOffsetField.isAccessible = true
+                textPaintField.isAccessible = true
+                shadowRadiusField.isAccessible = true
                 outputField.isAccessible = true
                 outlineWidthField.isAccessible = true
                 paintersField.isAccessible = true
@@ -45,11 +58,14 @@ class Media3SubtitleOverride(
     fun apply(subtitleView: SubtitleView) {
         try {
             if (initialized) {
-                // Basically hijack the field that controls the subtitle outline size
+                // Basically hijack the fields that control the subtitle outline and shadow sizes, and the letter spacing
                 val canvasSubtitleOutput = outputField.get(subtitleView)
                 val painters = paintersField.get(canvasSubtitleOutput) as List<*>
                 painters.forEach { painter ->
                     outlineWidthField.set(painter, outlineThicknessPx)
+                    shadowOffsetField.set(painter, shadowOffsetPx)
+                    shadowRadiusField.set(painter, shadowRadiusPx)
+                    (textPaintField.get(painter) as TextPaint).letterSpacing = letterSpacingEm
                 }
             }
         } catch (ex: Exception) {

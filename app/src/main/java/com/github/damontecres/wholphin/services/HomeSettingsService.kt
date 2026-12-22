@@ -202,9 +202,30 @@ class HomeSettingsService
                 settings != null,
             )
             return settings?.let {
-                val resolvedRows = resolveRows(userId, settings.rows)
+                val resolvedRows = withMewsPicks(resolveRows(userId, settings.rows))
                 HomePageResolvedSettings(userId, resolvedSource, resolvedRows)
             }
+        }
+
+        /**
+         * Glassfin: the suggestion slots go under the Recently Added rows, whichever settings the
+         * person's Home comes from (2026-12-19: Recently Added stays the highlight, the
+         * suggestions sit beneath it). Settings that already have them are left as they are.
+         */
+        private fun withMewsPicks(rows: List<HomeRowConfigDisplay>): List<HomeRowConfigDisplay> {
+            if (rows.any { it.config is HomeRowConfig.MewsPick }) return rows
+            val after = rows.indexOfLast { it.config is HomeRowConfig.RecentlyAdded }.takeIf { it >= 0 } ?: (rows.size - 1)
+            var nextId = (rows.maxOfOrNull { it.id } ?: 0) + 1
+            val viewOptions = viewOptionsForCollectionType(CollectionType.MOVIES)
+            val slots =
+                (0 until MewsPicksService.SLOTS).map { slot ->
+                    HomeRowConfigDisplay(
+                        id = nextId++,
+                        title = StringStringProvider("Suggestions"),
+                        config = HomeRowConfig.MewsPick(slot = slot, viewOptions = viewOptions),
+                    )
+                }
+            return rows.take(after + 1) + slots + rows.drop(after + 1)
         }
 
         /**
@@ -372,7 +393,7 @@ class HomeSettingsService
                     ),
                 )
             val rowConfig = continueWatchingRow + includedIds
-            return HomePageResolvedSettings(userId, HomePageSettingsSource.DEFAULT, rowConfig)
+            return HomePageResolvedSettings(userId, HomePageSettingsSource.DEFAULT, withMewsPicks(rowConfig))
         }
 
         /**
@@ -624,6 +645,14 @@ class HomeSettingsService
                     HomeRowConfigDisplay(
                         id = id,
                         title = StringStringProvider(config.title),
+                        config,
+                    )
+                }
+
+                is HomeRowConfig.MewsPick -> {
+                    HomeRowConfigDisplay(
+                        id = id,
+                        title = StringStringProvider("Suggestions"),
                         config,
                     )
                 }

@@ -6,6 +6,7 @@ import com.github.damontecres.wholphin.ui.glass.bold
 import com.github.damontecres.wholphin.ui.glass.ap
 import com.github.damontecres.wholphin.ui.glass.GlassType
 import com.github.damontecres.wholphin.ui.glass.GlassButton
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
@@ -15,7 +16,6 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -70,7 +70,7 @@ fun PlaybackController(
     onChangeState: (OverlayViewState) -> Unit,
     modifier: Modifier = Modifier,
     seekBarInteractionSource: MutableInteractionSource = remember { MutableInteractionSource() },
-    staged: Boolean = true,
+    fadeIn: Boolean = true,
     hasChapters: Boolean = false,
     barModifier: Modifier = Modifier,
     exitAlpha: () -> Float = { 1f },
@@ -95,7 +95,7 @@ fun PlaybackController(
             onSeekProgress = onSeekBarChange,
             seekBarInteractionSource = seekBarInteractionSource,
             currentSegment = currentSegment,
-            staged = staged,
+            fadeIn = fadeIn,
             barModifier = barModifier,
             onDownFromButtons = nextState?.let { { onChangeState(it) } },
             exitAlpha = exitAlpha,
@@ -106,6 +106,7 @@ fun PlaybackController(
                         text = "Info",
                         onClick = { onChangeState(OverlayViewState.INFO) },
                         heightPx = 61,
+                        style = GlassStyle.Player,
                         sidePaddingPx = 30,
                         onFocus = { controllerViewState.pulseControls() },
                     )
@@ -115,6 +116,7 @@ fun PlaybackController(
                         text = stringResource(R.string.chapters),
                         onClick = { onChangeState(OverlayViewState.CHAPTERS) },
                         heightPx = 61,
+                        style = GlassStyle.Player,
                         sidePaddingPx = 30,
                         onFocus = { controllerViewState.pulseControls() },
                     )
@@ -124,6 +126,7 @@ fun PlaybackController(
                         text = "Up Next",
                         onClick = { onChangeState(OverlayViewState.QUEUE) },
                         heightPx = 61,
+                        style = GlassStyle.Player,
                         sidePaddingPx = 30,
                         onFocus = { controllerViewState.pulseControls() },
                     )
@@ -174,8 +177,8 @@ private const val PLAYER_BOTTOM = 54
 /**
  * Glassfin: tvOS 26's player controls. The subtitle line and a large bold title sit at the
  * bottom-left with the settings, subtitle and audio circles at the right of that line; under them
- * the scrub bar, its times, then the transport circles and text capsules. They arrive in stages:
- * the bar and times first (0.1 to 0.3 s), then the title and buttons (0.45 to 0.7 s).
+ * the scrub bar, its times, then the transport circles and text capsules. They all arrive
+ * together, in [SHOW_MS] and with nothing sliding (22 December 2026: "quite snappy").
  *
  * @see PlaybackControls
  */
@@ -198,28 +201,20 @@ fun Controller(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     seekBarInteractionSource: MutableInteractionSource = remember { MutableInteractionSource() },
-    staged: Boolean = true,
+    fadeIn: Boolean = true,
     extraButtons: @Composable RowScope.() -> Unit = {},
     barModifier: Modifier = Modifier,
     onDownFromButtons: (() -> Unit)? = null,
-    /** Fades the controls out as they leave (multiplied into each stage's own fade). */
+    /** Fades the controls out as they leave (multiplied into the fade as they arrive). */
     exitAlpha: () -> Float = { 1f },
     scrubHooks: ScrubHooks = ScrubHooks.None,
 ) {
     val seekBarFocused by seekBarInteractionSource.collectIsFocusedAsState()
     // While scrubbing, the title gives way to the preview picture.
     val titleAway by animateFloatAsState(if (seekBarFocused) 1f else 0f, tween(250), label = "titleAway")
-    val stage = remember { Animatable(if (staged) 0f else 1f) }
+    val arrival = remember { Animatable(if (fadeIn) 0f else 1f) }
     LaunchedEffect(Unit) {
-        stage.animateTo(1f, tween(STAGE_MS, easing = LinearEasing))
-    }
-    val ease = FastOutSlowInEasing
-    fun phase(
-        fromMs: Int,
-        toMs: Int,
-    ): Float {
-        val t = stage.value * STAGE_MS
-        return ease.transform(((t - fromMs) / (toMs - fromMs)).coerceIn(0f, 1f))
+        arrival.animateTo(1f, tween(SHOW_MS, easing = LinearEasing))
     }
 
     val context = LocalContext.current
@@ -251,12 +246,11 @@ fun Controller(
                     .fillMaxWidth()
                     .padding(bottom = 30.ap)
                     .graphicsLayer {
-                        val p = phase(450, 700)
                         // Each draw fades on its own: a faded layer is otherwise drawn within the
                         // row's bounds, cutting the bottom off a circle that grows as it's focused
                         compositingStrategy = CompositingStrategy.ModulateAlpha
-                        alpha = p * (1f - titleAway) * exitAlpha()
-                        translationY = (1f - p) * 16.ap.toPx() - titleAway * 20.ap.toPx()
+                        alpha = arrival.value * (1f - titleAway) * exitAlpha()
+                        translationY = -titleAway * 20.ap.toPx()
                     },
         ) {
             Column(
@@ -267,7 +261,7 @@ fun Controller(
                     BasicText(
                         text = it,
                         style = GlassType.Callout.semibold,
-                        color = { Color.White.copy(alpha = 0.65f) },
+                        color = { Color.White.copy(alpha = 0.9f) },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -317,8 +311,7 @@ fun Controller(
             onClickPlaybackDialogType = onClickPlaybackDialogType,
             endsAt = stringResource(R.string.ends_at, endTimeStr),
             extraButtons = extraButtons,
-            barAlpha = { phase(100, 300) * exitAlpha() },
-            buttonsAlpha = { phase(450, 700) * exitAlpha() },
+            fade = { arrival.value * exitAlpha() },
             barModifier = barModifier,
             onDownFromButtons = onDownFromButtons,
             scrubHooks = scrubHooks,
@@ -326,4 +319,5 @@ fun Controller(
     }
 }
 
-private const val STAGE_MS = 800
+/** How long the controls, their dimming and the clock take to appear. */
+internal const val SHOW_MS = 150

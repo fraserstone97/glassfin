@@ -23,6 +23,7 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Person
 import com.github.damontecres.wholphin.preferences.DisplayToggle
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
 import com.github.damontecres.wholphin.ui.glass.GlassButton
 import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
 import com.github.damontecres.wholphin.ui.glass.GlassColors
@@ -166,6 +167,7 @@ fun GlassEpisodeContent(
                 },
             ) {
                 GlassButton(
+                    style = GlassStyle.Inset,
                     text = if (resume > Duration.ZERO) "Resume" else "Play",
                     icon = Icons.Filled.PlayArrow,
                     onClick = { playOnClick(resume) },
@@ -173,6 +175,7 @@ fun GlassEpisodeContent(
                 )
                 if (resume > Duration.ZERO) {
                     GlassCircleButton(
+                        style = GlassStyle.Inset,
                         icon = GlassIcons.Restart,
                         description = "Watch from Start",
                         onClick = { playOnClick(Duration.ZERO) },
@@ -180,15 +183,16 @@ fun GlassEpisodeContent(
                     )
                 }
                 if (goToShow != null) {
-                    GlassCircleButton(icon = GlassIcons.Tv, description = "Go to Show", onClick = goToShow, sizePx = 66)
+                    GlassCircleButton(style = GlassStyle.Inset, icon = GlassIcons.Tv, description = "Go to Show", onClick = goToShow, sizePx = 66)
                 }
                 GlassCircleButton(
+                    style = GlassStyle.Inset,
                     icon = if (ep.favorite) Icons.Filled.Check else Icons.Filled.Add,
                     description = if (ep.favorite) "In Favourites" else "Add to Favourites",
                     onClick = favoriteOnClick,
                     sizePx = 66,
                 )
-                GlassCircleButton(icon = GlassIcons.MoreHoriz, description = "More", onClick = moreOnClick, sizePx = 66)
+                GlassCircleButton(style = GlassStyle.Inset, icon = GlassIcons.MoreHoriz, description = "More", onClick = moreOnClick, sizePx = 66)
             }
         },
     )

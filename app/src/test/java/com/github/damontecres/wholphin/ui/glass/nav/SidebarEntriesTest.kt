@@ -130,4 +130,12 @@ class SidebarEntriesTest {
         assertEquals(SidebarIcons.Heart, iconFor(NavDrawerItem.Favorites))
         assertFalse(iconFor(CollectionType.MUSIC) == iconFor(CollectionType.PLAYLISTS))
     }
+
+    @Test
+    fun `the panel is as tall as its rows, and closes them up rather than leave the screen`() {
+        assertEquals(884f, sidebarHeight(8))
+        assertEquals(92f, sidebarPitch(8))
+        assertEquals(1010f, sidebarHeight(12), 0.01f)
+        assertEquals(true, sidebarPitch(12) < 92f)
+    }
 }

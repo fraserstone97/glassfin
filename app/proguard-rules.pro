@@ -21,6 +21,9 @@
 }
 -keep class androidx.media3.ui.SubtitlePainter {
   private final float outlineWidth;
+  private final float shadowOffset;
+  private final float shadowRadius;
+  private final android.text.TextPaint textPaint;
 }
 
 # Keep external/native functions

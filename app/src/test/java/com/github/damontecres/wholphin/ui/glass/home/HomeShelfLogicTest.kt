@@ -8,7 +8,6 @@ import com.github.damontecres.wholphin.ui.data.RowColumn
 import com.github.damontecres.wholphin.ui.glass.GlassLayout
 import com.github.damontecres.wholphin.ui.glass.LockupShape
 import com.github.damontecres.wholphin.ui.glass.bleed
-import com.github.damontecres.wholphin.ui.glass.captionReserve
 import com.github.damontecres.wholphin.ui.glass.keepInViewDistance
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.junit.Assert.assertEquals
@@ -51,12 +50,12 @@ class HomeShelfLogicTest {
     }
 
     @Test
-    fun loadingShape_reservesTheLoadedTilesCaptions() {
-        // Up Next tiles always show a title and a second line; posters keep one line for focus.
+    fun loadingShape_keepsNoRoomForCaptions() {
+        // Posters and Up Next's title cards carry their own names, so nothing goes under them.
         assertEquals(LockupShape.Landscape, HomeLoadingShape.Landscape.shape)
-        assertEquals(captionReserve("Title", "S1, E2", true), HomeLoadingShape.Landscape.captionPx)
+        assertEquals(0, HomeLoadingShape.Landscape.captionPx)
         assertEquals(LockupShape.Poster, HomeLoadingShape.Poster.shape)
-        assertEquals(captionReserve("Title", null, false), HomeLoadingShape.Poster.captionPx)
+        assertEquals(0, HomeLoadingShape.Poster.captionPx)
     }
 
     @Test

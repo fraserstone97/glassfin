@@ -23,6 +23,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.github.damontecres.wholphin.R
@@ -41,6 +42,7 @@ import com.github.damontecres.wholphin.ui.indexOfFirstOrNull
 import com.github.damontecres.wholphin.ui.playback.overlay.BottomDialogItem
 import com.github.damontecres.wholphin.ui.playback.overlay.PlaybackAction
 import com.github.damontecres.wholphin.ui.tryRequestFocus
+import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleLook
 import com.github.damontecres.wholphin.util.audio.AudioSync
 import kotlin.time.Duration
 
@@ -72,10 +74,12 @@ data class PlaybackSettings(
     val maxBitrate: Long,
     /** Glassfin: whether "Enhance Dialogue" is on, or null when it doesn't apply to this sound. */
     val enhanceDialogue: Boolean? = null,
-    /** Glassfin: this show's Audio Sync in ms (0 is off). */
+    /** Glassfin: the subtitles' colour, yellow or white (or a style of the viewer's own). */
+    val subtitleLook: SubtitleLook = SubtitleLook.YELLOW,
+    /** Glassfin: Audio Sync for what's playing, in ms (0 is off). */
     val audioSyncMs: Int = 0,
-    /** Glassfin: the show it's kept for (null for a film). */
-    val audioSyncFor: String? = null,
+    /** Glassfin: whether it's kept for an episode, rather than a film. */
+    val audioSyncForEpisode: Boolean = false,
 )
 
 /**
@@ -145,6 +149,8 @@ fun PlaybackDialog(
                         choices = settings.subtitleStreams,
                         currentChoice = settings.subtitleIndex,
                         hasDownloadPermission = settings.hasSubtitleDownloadPermission,
+                        look = settings.subtitleLook,
+                        onLook = { onPlaybackActionClick.invoke(PlaybackAction.SetSubtitleLook(it)) },
                         onSelectChoice = { subtitleIndex ->
                             closeThen(onDismissRequest)
                             if (subtitleIndex >= 0) {
@@ -242,7 +248,7 @@ fun PlaybackDialog(
                 PlaybackDialogType.AUDIO_SYNC -> {
                     AudioSyncPanel(
                         currentMs = settings.audioSyncMs,
-                        showName = settings.audioSyncFor,
+                        forEpisode = settings.audioSyncForEpisode,
                         onSelect = { onPlaybackActionClick.invoke(PlaybackAction.SetAudioSync(it)) },
                     )
                 }
@@ -405,6 +411,8 @@ private fun SubtitlesPanel(
     onSelectChoice: (Int) -> Unit,
     onSelectSearch: () -> Unit,
     hasDownloadPermission: Boolean,
+    look: SubtitleLook,
+    onLook: (SubtitleLook) -> Unit,
     currentChoice: Int? = null,
 ) {
     val initialChoice =
@@ -457,6 +465,16 @@ private fun SubtitlesPanel(
                 checked = choice.index == currentChoice,
                 onClick = { onSelectChoice(choice.index) },
                 focusRequester = choiceFocusRequesters[index],
+            )
+        }
+        // Each press swaps yellow and white in place, so it can be judged against the picture
+        item(key = "colour_separator") { GlassMenuSeparator() }
+        item(key = "colour") {
+            GlassMenuRow(
+                title = stringResource(R.string.subtitle_look),
+                subtitle = stringArrayResource(R.array.subtitle_looks)[look.ordinal],
+                checked = false,
+                onClick = { onLook(look.next) },
             )
         }
         // Apple hides what can't be used rather than greying it out.
@@ -534,13 +552,13 @@ private fun AudioPanel(
 }
 
 /**
- * Glassfin: Audio Sync for a show whose sound is out of step in the file itself. A choice applies
+ * Glassfin: Audio Sync for an episode or film whose sound is out of step in the file itself. A choice applies
  * at once with the menu still open, so it can be judged against the picture; Back returns to Audio.
  */
 @Composable
 private fun AudioSyncPanel(
     currentMs: Int,
-    showName: String?,
+    forEpisode: Boolean,
     onSelect: (Int) -> Unit,
 ) {
     val choices = AudioSync.choicesMs
@@ -549,7 +567,7 @@ private fun AudioSyncPanel(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (initial - 2).coerceAtLeast(0))
     LaunchedEffect(Unit) { focusRequesters[initial].tryRequestFocus() }
     GlassMenuPanel(
-        title = if (showName != null) "Audio Sync for $showName" else "Audio Sync for this film",
+        title = if (forEpisode) "Audio Sync for this episode" else "Audio Sync for this film",
         widthPx = PLAYER_MENU_W,
         origin = PlayerMenuOrigin,
         listState = listState,

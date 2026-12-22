@@ -90,11 +90,11 @@ enum class HomeLoadingShape(
     /** Room under the tiles for their captions, in Apple px. */
     val captionPx: Int,
 ) {
-    /** Posters, whose title shows under them on focus. */
-    Poster(LockupShape.Poster, captionReserve("x", null, false)),
+    /** Posters: no caption, the poster carries the title. */
+    Poster(LockupShape.Poster, 0),
 
-    /** Continue Watching and Up Next: landscape stills with two caption lines always shown. */
-    Landscape(LockupShape.Landscape, captionReserve("x", "x", true)),
+    /** Continue Watching and Up Next: title cards with everything on them. */
+    Landscape(LockupShape.Landscape, 0),
 }
 
 /** The loading shape for a Home row set up as [config]: landscape for the rows of Up Next tiles. */
@@ -347,13 +347,15 @@ private fun HomeRowLoadingState.Success.glassShape(upNext: Boolean = isUpNext): 
 }
 
 /**
- * A loaded shelf's height in Apple px: header, tiles with the room under them for captions (two
- * lines on Up Next tiles, one on the rest), and the gap below.
+ * A loaded shelf's height in Apple px: header, tiles (with room for a caption under all but
+ * Up Next and posters, which have none unless there's a collection among them), and the gap below.
  */
 private fun HomeRowLoadingState.Success.shelfHeight(): Int {
     val upNext = isUpNext
-    val caption = if (upNext) captionReserve("x", "x", true) else captionReserve("x", null, false)
-    return SHELF_HEADER + glassShape(upNext).h + caption + GlassLayout.SHELF_BOTTOM
+    val shape = glassShape(upNext)
+    val captioned = !upNext && (shape != LockupShape.Poster || items.any { it?.type == org.jellyfin.sdk.model.api.BaseItemKind.BOX_SET })
+    val caption = if (captioned) captionReserve("x", null, false) else 0
+    return SHELF_HEADER + shape.h + caption + GlassLayout.SHELF_BOTTOM
 }
 
 private fun HomeRowLoadingState.isShown(): Boolean =
@@ -407,7 +409,7 @@ private fun HomeShelf(
                 }
                 when {
                     item == null -> {
-                        PlaceholderTile(shape, Modifier.width(shape.w.ap), reserveCaption = true)
+                        PlaceholderTile(shape, Modifier.width(shape.w.ap), reserveCaption = !upNext && shape != LockupShape.Poster)
                     }
 
                     upNext -> {

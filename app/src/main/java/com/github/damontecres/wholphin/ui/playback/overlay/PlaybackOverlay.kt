@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -80,6 +81,7 @@ import com.github.damontecres.wholphin.ui.playback.ControllerViewState
 import com.github.damontecres.wholphin.ui.playback.CurrentPlayback
 import com.github.damontecres.wholphin.ui.playback.PlaybackDialogType
 import com.github.damontecres.wholphin.ui.util.LocalClock
+import com.github.damontecres.wholphin.ui.util.rememberCornerInUse
 import kotlinx.coroutines.delay
 import org.jellyfin.sdk.model.api.MediaSegmentDto
 import org.jellyfin.sdk.model.api.TrickplayInfo
@@ -153,10 +155,10 @@ fun PlaybackOverlay(
     var state by remember(controllerViewState.controlsVisible) {
         mutableStateOf(if (controllerViewState.controlsVisible) OverlayViewState.CONTROLLER else OverlayViewState.HIDDEN)
     }
-    // The tvOS staged entry plays when the controls appear, not when coming back from a row.
-    var staged by remember(controllerViewState.controlsVisible) { mutableStateOf(true) }
+    // The controls fade in when the controls appear, not when coming back from a row.
+    var arriving by remember(controllerViewState.controlsVisible) { mutableStateOf(true) }
     val onChangeState = { newState: OverlayViewState ->
-        staged = false
+        arriving = false
         state = newState
     }
 
@@ -166,7 +168,7 @@ fun PlaybackOverlay(
     val overlayFade =
         animateFloatAsState(
             targetValue = if (controlsShown) 1f else 0f,
-            animationSpec = tween(if (controlsShown) 400 else HIDE_MS),
+            animationSpec = tween(if (controlsShown) SHOW_MS else HIDE_MS, easing = LinearEasing),
             label = "overlay fade",
         )
     val overlayDrawn by remember { derivedStateOf { overlayFade.value > 0f } }
@@ -245,7 +247,7 @@ fun PlaybackOverlay(
             targetState = state,
             label = "controls transition",
             // Rows stay anchored to the bottom, and nothing animates the container's size: the
-            // controller stages its own entry in place.
+            // controller fades in in place.
             contentAlignment = Alignment.BottomCenter,
             transitionSpec = {
                 if (initialState == OverlayViewState.HIDDEN || targetState == OverlayViewState.HIDDEN) {
@@ -299,7 +301,7 @@ fun PlaybackOverlay(
                         },
                         currentSegment = currentSegment,
                         onChangeState = onChangeState,
-                        staged = staged,
+                        fadeIn = arriving,
                         hasChapters = chapters.isNotEmpty(),
                         barModifier =
                             Modifier.onGloballyPositioned {
@@ -418,10 +420,13 @@ fun PlaybackOverlay(
             }
         }
 
-        // Glassfin: no logo at the top; tvOS keeps the picture clear above the controls.
+        // Glassfin: no logo at the top; tvOS keeps the picture clear above the controls. The clock
+        // gives way to Glass Home's mute circle, which sits in the same corner.
+        val cornerInUse by rememberCornerInUse()
+        val clockFade = animateFloatAsState(if (cornerInUse) 0f else 1f, tween(CLOCK_FADE_MS), label = "clock")
         if (showClock && (controlsShown || overlayDrawn)) {
             PlayerClock(
-                alpha = { overlayFade.value },
+                alpha = { overlayFade.value * clockFade.value },
                 modifier =
                     Modifier
                         .align(Alignment.TopEnd)
@@ -509,8 +514,11 @@ private fun PlayerClock(
     )
 }
 
+/** The clock goes, and comes back, as quickly as the mute circle it makes way for. */
+private const val CLOCK_FADE_MS = 160
+
 /** How long the controls take to fade away. */
-private const val HIDE_MS = 300
+private const val HIDE_MS = 200
 
 /** Wide and faint: reads as a darker patch around the figures, not as an outline. */
 private val ClockShadow = Shadow(Color.Black.copy(alpha = 0.8f), Offset(0f, 1f), 10f)
@@ -524,8 +532,8 @@ private val PREVIEW_ORIGIN = TransformOrigin(0.5f, 1f)
 /** Trickplay sheets stay this long after the controls go, in case they come straight back. */
 private const val TRICKPLAY_KEEP_MS = 1_000L
 
-/** About when the controls' staged entry has finished. */
-private const val ROW_STILLS_DELAY_MS = 900L
+/** A moment after the controls have arrived, so loading stills can't make them stutter. */
+private const val ROW_STILLS_DELAY_MS = 400L
 
 /**
  * The view state of the overlay

@@ -710,6 +710,13 @@
         <item>@string/magenta</item>
     </string-array>
 
+    <string name="subtitle_look">Subtitle Colour</string>
+    <string-array name="subtitle_looks">
+        <item>@string/yellow</item>
+        <item>@string/white</item>
+        <item>@string/subtitle_look_custom</item>
+    </string-array>
+    <string name="subtitle_look_custom">Custom</string>
     <string name="subtitle_edge_outline">Outline</string>
     <string name="subtitle_edge_shadow">Shadow</string>
     <string-array name="subtitle_edge">

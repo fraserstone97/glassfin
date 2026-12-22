@@ -30,9 +30,22 @@ import com.github.damontecres.wholphin.ui.indexOfFirstOrNull
 import com.github.damontecres.wholphin.ui.nav.Destination
 import com.github.damontecres.wholphin.ui.preferences.ConditionalPreferences
 import com.github.damontecres.wholphin.ui.preferences.PreferenceGroup
+import com.github.damontecres.wholphin.util.Media3SubtitleOverride
 import timber.log.Timber
 
 object SubtitleSettings {
+    /** Glassfin: the ready-made looks, first on the page. */
+    val Look =
+        AppChoicePreference<SubtitlePreferences, SubtitleLook>(
+            title = R.string.subtitle_look,
+            defaultValue = SubtitleLook.YELLOW,
+            getter = { it.look },
+            setter = { prefs, value -> prefs.withLook(value) },
+            displayValues = R.array.subtitle_looks,
+            indexToValue = { SubtitleLook.entries.getOrElse(it) { SubtitleLook.CUSTOM } },
+            valueToIndex = { it.ordinal },
+        )
+
     val FontSize =
         AppSliderPreference<SubtitlePreferences>(
             title = R.string.font_size,
@@ -56,7 +69,7 @@ object SubtitleSettings {
             Color.LightGray,
             Color.DarkGray,
             Color.Red,
-            Color.Yellow,
+            SubtitleLook.YELLOW.color,
             Color.Green,
             Color.Cyan,
             Color.Blue,
@@ -66,7 +79,7 @@ object SubtitleSettings {
     val FontColor =
         AppChoicePreference<SubtitlePreferences, Color>(
             title = R.string.font_color,
-            defaultValue = Color.White,
+            defaultValue = SubtitleLook.YELLOW.color,
             getter = { Color(it.fontColor) },
             setter = { prefs, value ->
                 prefs.update { fontColor = value.toArgb().and(0x00FFFFFF) }
@@ -82,7 +95,7 @@ object SubtitleSettings {
     val FontBold =
         AppSwitchPreference<SubtitlePreferences>(
             title = R.string.bold_font,
-            defaultValue = false,
+            defaultValue = true,
             getter = { it.fontBold },
             setter = { prefs, value ->
                 prefs.update { fontBold = value }
@@ -119,7 +132,7 @@ object SubtitleSettings {
         AppChoicePreference<SubtitlePreferences, EdgeStyle>(
             title =
                 R.string.edge_style,
-            defaultValue = EdgeStyle.EDGE_SOLID,
+            defaultValue = EdgeStyle.EDGE_SHADOW,
             getter = { it.edgeStyle },
             setter = { prefs, value ->
                 prefs.update { edgeStyle = value }
@@ -268,6 +281,10 @@ object SubtitleSettings {
     val preferences =
         listOf(
             PreferenceGroup(
+                title = R.string.subtitle_look,
+                preferences = listOf(Look),
+            ),
+            PreferenceGroup(
                 title = R.string.font,
                 preferences =
                     listOf(
@@ -345,7 +362,7 @@ object SubtitleSettings {
                 EdgeStyle.EDGE_SHADOW -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
             },
             combine(edgeColor, fontOpacity),
-            when {
+            look.typeface ?: when {
                 fontBold && fontItalic -> Typeface.defaultFromStyle(Typeface.BOLD_ITALIC)
                 fontBold -> Typeface.defaultFromStyle(Typeface.BOLD)
                 fontItalic -> Typeface.defaultFromStyle(Typeface.ITALIC)
@@ -360,6 +377,26 @@ object SubtitleSettings {
         view.setFixedTextSize(Dimension.SP, fontSize.toFloat())
         view.setBottomPaddingFraction(margin.toFloat() / 100f)
     }
+
+    /**
+     * Glassfin: media3's outline, shadow and letter spacing for this style, which it has no setting
+     * for. Yellow has a small crisp shadow and letters a little apart, as printed on film; white's
+     * shadow is soft and close; other styles keep media3's own.
+     */
+    fun SubtitlePreferences.edgeOverride(density: Density): Media3SubtitleOverride =
+        with(density) {
+            val look = look
+            Media3SubtitleOverride(
+                outlineThicknessPx = calculateEdgeSize(density),
+                shadowOffsetPx = when (look) {
+                        SubtitleLook.YELLOW -> 1.5.dp
+                        SubtitleLook.WHITE -> 1.dp
+                        SubtitleLook.CUSTOM -> 2.dp
+                    }.toPx(),
+                shadowRadiusPx = (if (look == SubtitleLook.YELLOW) 0.5.dp else 2.dp).toPx(),
+                letterSpacingEm = if (look == SubtitleLook.YELLOW) 0.04f else 0f,
+            )
+        }
 
     fun SubtitlePreferences.calculateEdgeSize(density: Density): Float = with(density) { (edgeThickness / 2f).dp.toPx() }
 
@@ -409,7 +446,9 @@ object SubtitleSettings {
         setProperty("sub-bold", if (fontBold) "yes" else "no")
         setProperty("sub-italic", if (fontItalic) "yes" else "no")
 
-        setProperty("sub-back-color", bg.mpvColor)
+        // Without a box this is the shadow's colour
+        val shadowOnly = edgeStyle == EdgeStyle.EDGE_SHADOW && backgroundStyle == BackgroundStyle.BG_NONE
+        setProperty("sub-back-color", (if (shadowOnly) edge else bg).mpvColor)
         val borderStyle =
             when (backgroundStyle) {
                 BackgroundStyle.UNRECOGNIZED,

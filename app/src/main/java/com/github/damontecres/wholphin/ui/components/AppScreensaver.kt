@@ -51,6 +51,7 @@ import coil3.compose.AsyncImage
 import coil3.compose.useExistingImageAsPlaceholder
 import coil3.request.ImageRequest
 import coil3.request.transitionFactory
+import com.github.damontecres.wholphin.ui.util.rememberCornerInUse
 import com.github.damontecres.wholphin.R
 import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.preferences.AppPreferences
@@ -245,7 +246,8 @@ fun AppScreensaverContent(
                 )
             }
         }
-        if (showClock) {
+        val cornerInUse by rememberCornerInUse()
+        if (showClock && !cornerInUse) {
             TimeDisplay()
         }
     }

@@ -712,7 +712,7 @@ private fun otherShape(items: List<BaseItem>): LockupShape =
         else -> LockupShape.Poster
     }
 
-/** A Top Results card: the poster, its title and what it is ("TV Show · Crime") under it, always. */
+/** A Top Results card: the poster, and what it is ("TV Show · Crime") under it, always. */
 @Composable
 private fun TopResultTile(
     item: BaseItem,
@@ -730,9 +730,10 @@ private fun TopResultTile(
         onClick = onClick,
         onLongClick = onLongClick,
         onFocus = onFocus,
-        caption = title,
-        subcaption = item.data.headerLine(maxGenres = 1),
+        // Its name is on the poster; this says what it is.
+        caption = item.data.headerLine(maxGenres = 1),
         captionAlways = true,
+        description = title,
     ) {
         Box(Modifier.fillMaxSize().background(Color(0xFF2A2A2C))) {
             if (url != null) {

@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import com.github.damontecres.wholphin.ui.findActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -234,7 +235,8 @@ object GlassFrost {
             // The window is opaque (black under everything), so the copy is marked opaque too.
             full.setHasAlpha(false)
             val copy = Bitmap.createScaledBitmap(full, COPY_W, COPY_H, true)
-            val page = full.copy(Bitmap.Config.HARDWARE, false)
+            // Side by side with the frost: the panel waits for both before it moves.
+            val page = async { full.copy(Bitmap.Config.HARDWARE, false) }
             val px = IntArray(COPY_W * COPY_H)
             copy.getPixels(px, 0, COPY_W, 0, 0, COPY_W, COPY_H)
             copy.recycle()
@@ -243,7 +245,7 @@ object GlassFrost {
             repeat(3) { blur(small) }
             PageCopy(
                 Frost(Bitmap.createBitmap(small, W, H, Bitmap.Config.ARGB_8888), vw, vh),
-                page?.asImageBitmap(),
+                page.await()?.asImageBitmap(),
             )
         }
 

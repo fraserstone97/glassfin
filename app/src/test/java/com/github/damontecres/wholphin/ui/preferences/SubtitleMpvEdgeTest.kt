@@ -52,6 +52,7 @@ class SubtitleMpvEdgeTest {
         val props = style { edgeStyle = EdgeStyle.EDGE_SHADOW }.mpvProperties()
         assertEquals(0.0, props.getValue("sub-outline-size").toDouble(), 0.0)
         assertNotEquals(0.0, props.getValue("sub-shadow-offset").toDouble(), 0.0)
+        assertEquals(mpvColor(Color.Black), props.getValue("sub-back-color"))
     }
 
     @Test

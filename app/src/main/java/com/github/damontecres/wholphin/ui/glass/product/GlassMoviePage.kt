@@ -24,6 +24,7 @@ import com.github.damontecres.wholphin.preferences.DisplayToggle
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
 import com.github.damontecres.wholphin.ui.detail.movie.MovieState
 import com.github.damontecres.wholphin.ui.glass.DOT
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
 import com.github.damontecres.wholphin.ui.glass.GlassButton
 import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
 import com.github.damontecres.wholphin.ui.glass.GlassIcons
@@ -189,6 +190,7 @@ fun GlassMovieContent(
                 },
             ) {
                 GlassButton(
+                    style = GlassStyle.Inset,
                     text = if (resume > Duration.ZERO) "Resume" else "Play",
                     icon = Icons.Filled.PlayArrow,
                     onClick = { playOnClick(resume) },
@@ -196,6 +198,7 @@ fun GlassMovieContent(
                 )
                 if (resume > Duration.ZERO) {
                     GlassCircleButton(
+                        style = GlassStyle.Inset,
                         icon = GlassIcons.Restart,
                         description = "Watch from Start",
                         onClick = { playOnClick(Duration.ZERO) },
@@ -204,12 +207,14 @@ fun GlassMovieContent(
                 }
                 HeroTrailerButton(trailers, trailersPending, awaitTrailers, trailerOnClick)
                 GlassCircleButton(
+                    style = GlassStyle.Inset,
                     icon = if (movie.favorite) Icons.Filled.Check else Icons.Filled.Add,
                     description = if (movie.favorite) "In Favourites" else "Add to Favourites",
                     onClick = favoriteOnClick,
                     sizePx = 66,
                 )
                 GlassCircleButton(
+                    style = GlassStyle.Inset,
                     icon = GlassIcons.MoreHoriz,
                     description = "More",
                     onClick = moreOnClick,

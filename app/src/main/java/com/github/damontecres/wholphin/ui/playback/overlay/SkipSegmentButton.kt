@@ -1,6 +1,7 @@
 package com.github.damontecres.wholphin.ui.playback.overlay
 
 import com.github.damontecres.wholphin.ui.glass.GlassButton
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -29,6 +30,7 @@ fun SkipSegmentButton(
         onClick = onClick,
         onLongClick = onLongClick,
         heightPx = 66,
+        style = GlassStyle.Player,
         modifier = modifier,
     )
 }

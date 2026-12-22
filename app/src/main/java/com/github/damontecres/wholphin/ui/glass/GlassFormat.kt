@@ -24,9 +24,6 @@ fun formatRuntime(d: Duration?): String? {
     }
 }
 
-/** "23 min left", "1 hr 12 min left". */
-fun formatRemaining(d: Duration?): String? = formatRuntime(d)?.let { "$it left" }
-
 /** "S1, E2" (Apple's "Resume S1, E2"). */
 fun BaseItemDto.appleSeasonEpisode(): String? {
     val s = parentIndexNumber
@@ -88,14 +85,14 @@ fun BaseItemDto.metadataLine(seasonCount: Int? = null): String =
     }.joinToString(DOT)
 
 /**
- * Subtitle for Continue Watching / Up Next tiles: "S2, E3 · 24 min left", "S2, E4",
- * "1 hr 12 min left".
+ * The line on Continue Watching / Up Next tiles, as Apple writes it: "S2, E3 · 24 min" (what's
+ * left once started, else the whole length), "1 hr 12 min".
  */
 fun BaseItem.upNextSubtitle(): String? {
     val remaining = data.timeRemaining?.takeIf { data.userData?.playbackPositionTicks ?: 0 > 0 }
     return buildList {
         if (type == BaseItemKind.EPISODE) data.appleSeasonEpisode()?.let { add(it) }
-        formatRemaining(remaining)?.let { add(it) }
+        formatRuntime(remaining ?: data.runTimeTicks?.ticks)?.let { add(it) }
     }.joinToString(DOT).ifBlank { null }
 }
 

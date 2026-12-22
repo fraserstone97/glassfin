@@ -55,6 +55,7 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.data.model.Trailer
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
 import com.github.damontecres.wholphin.ui.components.TrailerDialog
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
 import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
 import com.github.damontecres.wholphin.ui.glass.GlassIcons
 import com.github.damontecres.wholphin.ui.glass.GlassColors
@@ -541,6 +542,7 @@ fun HeroTrailerButton(
         }
     }
     GlassCircleButton(
+        style = GlassStyle.Inset,
         icon = GlassIcons.Film,
         description = if (trailers.size > 1) "Trailers" else "Trailer",
         onClick = {

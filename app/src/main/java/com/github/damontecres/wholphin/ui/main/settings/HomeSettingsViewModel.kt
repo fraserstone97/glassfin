@@ -781,6 +781,10 @@ class HomeSettingsViewModel
                                 is HomeRowConfig.CustomEndpoint -> {
                                     it.config
                                 }
+
+                                is HomeRowConfig.MewsPick -> {
+                                    it.config
+                                }
                             }
                         it.copy(config = newConfig)
                     }

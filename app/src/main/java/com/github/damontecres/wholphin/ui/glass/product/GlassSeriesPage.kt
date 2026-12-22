@@ -46,6 +46,7 @@ import com.github.damontecres.wholphin.preferences.DisplayToggle
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
 import com.github.damontecres.wholphin.ui.detail.series.EpisodeList
 import com.github.damontecres.wholphin.ui.detail.series.SeasonEpisodeIds
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
 import com.github.damontecres.wholphin.ui.glass.GlassButton
 import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
 import com.github.damontecres.wholphin.ui.glass.GlassIcons
@@ -270,16 +271,17 @@ fun GlassSeriesContent(
                     badges.forEach { ProductBadge(it) }
                 },
             ) {
-                GlassButton(text = label, icon = Icons.Filled.PlayArrow, onClick = onPlay, focusRequester = playFocus)
-                GlassCircleButton(icon = GlassIcons.Shuffle, description = "Shuffle", onClick = onShuffle, sizePx = 66)
+                GlassButton(style = GlassStyle.Inset, text = label, icon = Icons.Filled.PlayArrow, onClick = onPlay, focusRequester = playFocus)
+                GlassCircleButton(style = GlassStyle.Inset, icon = GlassIcons.Shuffle, description = "Shuffle", onClick = onShuffle, sizePx = 66)
                 HeroTrailerButton(trailers, trailersPending, awaitTrailers, trailerOnClick)
                 GlassCircleButton(
+                    style = GlassStyle.Inset,
                     icon = if (series.favorite) Icons.Filled.Check else Icons.Filled.Add,
                     description = if (series.favorite) "In Favourites" else "Add to Favourites",
                     onClick = favoriteOnClick,
                     sizePx = 66,
                 )
-                GlassCircleButton(icon = GlassIcons.MoreHoriz, description = "More", onClick = moreOnClick, sizePx = 66)
+                GlassCircleButton(style = GlassStyle.Inset, icon = GlassIcons.MoreHoriz, description = "More", onClick = moreOnClick, sizePx = 66)
             }
         },
     )

@@ -112,8 +112,6 @@ object GlassColors {
     val Label = Color.White
     val LabelSecondary = Color.White.copy(alpha = 0.5f)
     val LabelTertiary = Color.White.copy(alpha = 0.3f)
-    val LabelQuaternary = Color.White.copy(alpha = 0.2f)
-    val Hairline = Color.White.copy(alpha = 0.08f)
 
     /** Description text on heroes and product pages. */
     val Description = Color.White.copy(alpha = 0.6f)
@@ -121,19 +119,12 @@ object GlassColors {
     /** Sidebar panel and other opaque platters. */
     val Platter = Color(0xFF2C2C2E)
 
-    /** Context menu panel: rgb(30,30,30) at 90 %. */
-    val MenuPanel = Color(0xE61E1E1E)
-
     /** Focused menu row (#EBEBEB). */
     val MenuRowFocused = Color(0xFFEBEBEB)
 
     /** Button idle fill (default style) and focused fill. */
     val ButtonIdle = Color.White.copy(alpha = 0.10f)
     val ButtonFocused = Color.White.copy(alpha = 0.90f)
-
-    /** Search / offer card platter: white 10 % → 20 % on focus. */
-    val CardIdle = Color.White.copy(alpha = 0.10f)
-    val CardFocused = Color.White.copy(alpha = 0.20f)
 
     /** Loading tiles ("glimmer" ground). */
     val Placeholder = Color(0xFF1D1D1D)
@@ -179,7 +170,6 @@ object GlassType {
     val Title2 = style(57, 66, 0.006f)
     val Title3 = style(48, 56, 0.008f)
     val Headline = style(38, 46, 0.010f)
-    val Subtitle1 = style(38, 46, 0.010f, FontWeight.Normal)
     val Callout = style(31, 38, 0.013f)
     val Body = style(29, 36, 0.014f)
     val Caption1 = style(25, 32, 0.006f)
@@ -211,9 +201,8 @@ object GlassMotion {
     const val MENU_IN_MS = 100
     const val MENU_OUT_MS = 200
 
-    /** Press: half the growth in 80 ms easeOut, back in 80 ms easeIn, action 50 ms later. */
+    /** Press: half the growth in 80 ms easeOut, back in 80 ms easeIn. */
     const val PRESS_MS = 80
-    const val ACTION_DELAY_MS = 50L
     const val DOUBLE_PRESS_GUARD_MS = 250L
     const val LONG_PRESS_MS = 1000L
 

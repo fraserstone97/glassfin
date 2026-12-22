@@ -39,6 +39,8 @@ import com.github.damontecres.wholphin.preferences.updateSubtitlePreferences
 import com.github.damontecres.wholphin.ui.preferences.PreferencesViewModel
 import com.github.damontecres.wholphin.ui.preferences.subtitle.SubtitleSettings
 import com.github.damontecres.wholphin.ui.preferences.subtitle.shouldEnableSeparateHdrToggle
+import com.github.damontecres.wholphin.ui.preferences.subtitle.withYellowDefault
+import com.github.damontecres.wholphin.ui.preferences.subtitle.withPresentLooks
 import com.github.damontecres.wholphin.ui.setup.seerr.migrateSeerrUrl
 import com.github.damontecres.wholphin.util.Version
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -185,6 +187,24 @@ class AppUpgradeHandler
             Timber.i("Glassfin: theme music switched off")
         }
 
+        /** Glassfin: turns subtitles left in the old white default yellow, once. White stays a choice. */
+        suspend fun applyGlassfinYellowSubtitles() {
+            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+            if (prefs.getBoolean(GLASSFIN_YELLOW_SUBTITLES_KEY, false)) return
+            appPreferences.updateData { it.withYellowDefault() }
+            prefs.edit(true) { putBoolean(GLASSFIN_YELLOW_SUBTITLES_KEY, true) }
+            Timber.i("Glassfin: subtitles default to yellow")
+        }
+
+        /** Glassfin: moves the earlier outlined yellow and white, once, to the present looks. */
+        suspend fun applyGlassfinSubtitleLooks() {
+            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+            if (prefs.getBoolean(GLASSFIN_SUBTITLE_LOOKS_KEY, false)) return
+            appPreferences.updateData { it.withPresentLooks() }
+            prefs.edit(true) { putBoolean(GLASSFIN_SUBTITLE_LOOKS_KEY, true) }
+            Timber.i("Glassfin: subtitle looks brought up to date")
+        }
+
         /**
          * Glassfin: switches on Pause with One Click once, for an install made while it was off by
          * default. It stays switchable in Settings afterwards.
@@ -245,6 +265,8 @@ class AppUpgradeHandler
             const val GLASSFIN_DOLBY_VISION_DEFAULTS_KEY = "glassfin.dolby_vision_defaults.1"
             const val GLASSFIN_THEME_MUSIC_OFF_KEY = "glassfin.theme_music_off.1"
             const val GLASSFIN_ONE_CLICK_PAUSE_KEY = "glassfin.one_click_pause.1"
+            const val GLASSFIN_YELLOW_SUBTITLES_KEY = "glassfin.yellow_subtitles.1"
+            const val GLASSFIN_SUBTITLE_LOOKS_KEY = "glassfin.subtitle_looks.1"
             const val GLASSFIN_MAX_BITRATE_KEY = "glassfin.max_bitrate.1"
         }
 

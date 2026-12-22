@@ -74,6 +74,7 @@ import com.github.damontecres.wholphin.data.model.BaseItem
 import com.github.damontecres.wholphin.preferences.DisplayToggle
 import com.github.damontecres.wholphin.services.ImageUrlService
 import com.github.damontecres.wholphin.ui.LocalImageUrlService
+import com.github.damontecres.wholphin.ui.glass.GlassStyle
 import com.github.damontecres.wholphin.ui.glass.GlassButton
 import com.github.damontecres.wholphin.ui.glass.GlassCircleButton
 import com.github.damontecres.wholphin.ui.glass.GlassColors
@@ -544,6 +545,7 @@ fun HeroForeground(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GlassButton(
+                style = GlassStyle.Inset,
                 text = current.playLabel,
                 icon = Icons.Filled.PlayArrow,
                 onClick = { onPlay(current) },
@@ -554,6 +556,7 @@ fun HeroForeground(
                 },
             )
             GlassButton(
+                style = GlassStyle.Inset,
                 text = "More Info",
                 icon = Icons.Outlined.Info,
                 onClick = { onOpen(current) },
@@ -563,6 +566,7 @@ fun HeroForeground(
                 },
             )
             GlassCircleButton(
+                style = GlassStyle.Inset,
                 icon = if (current.item.favorite) Icons.Filled.Check else Icons.Filled.Add,
                 description = if (current.item.favorite) "In Favourites" else "Add to Favourites",
                 onClick = { onFavorite(current) },

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,11 +51,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -124,6 +126,8 @@ import com.github.damontecres.wholphin.ui.util.LocalClock
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -160,19 +164,57 @@ private const val PANEL_X = 35f
 private const val PAGE_DIM = 0.35f
 
 /** The platter's alpha over the frosted page once open. */
-private const val SIDEBAR_FROSTED_TINT = 0.55f
+private const val SIDEBAR_FROSTED_TINT = 0.50f
+
+/** The menu's and pill's smoky grey, thin enough for the page's colours to come through. */
+private val SidebarGrey = Color(0xFF2A2C31)
 private const val PANEL_Y = 35f
-private const val PANEL_W = 360f
-private const val PANEL_H = 1010f
+private const val PANEL_W = 430f
+
+/** The tallest the panel may be; it's otherwise only as tall as its rows. */
+private const val PANEL_MAX_H = 1010f
+private const val PANEL_PAD_Y = 26f
+private const val HEADER_H = 96f
 private const val PANEL_R = 52f
-private const val PILL_X = 50f
-private const val PILL_Y = 50f
-private const val PILL_H = 59f
-private const val ROW_H = 66
-private const val ROW_PITCH = 78
+private const val PILL_X = 56f
+private const val PILL_Y = 46f
+private const val PILL_H = 67f
+
+/** The pill's icon badge, and the "back" chevron's middle, that far left of the pill. */
+private const val PILL_DISC = 55
+private const val PILL_CHEVRON_X = 15f
+private const val ROW_PITCH = 92f
+
+/** A row's gap to the next, and the space round its icon badge. */
+private const val ROW_GAP = 14f
+private const val DISC_INSET = 11f
+
+/** How far apart the rows sit: Apple's spacing, or closer when there are too many to fit. */
+internal fun sidebarPitch(rows: Int): Float = minOf(ROW_PITCH, (PANEL_MAX_H - 2 * PANEL_PAD_Y - HEADER_H) / rows.coerceAtLeast(1))
+
+/** The open panel's height for that many rows. */
+internal fun sidebarHeight(rows: Int): Float = 2 * PANEL_PAD_Y + HEADER_H + rows * sidebarPitch(rows)
 
 /** The longest the sidebar waits for its copy of the page before it opens without one. */
 private const val PAGE_COPY_WAIT_MS = 150L
+
+/**
+ * The glass's height [q] of the way from pill to panel. The height has four times as far to go as
+ * the width, so it eases into the pill's rather than still being taller than it at the very end.
+ */
+private fun morphHeight(
+    q: Float,
+    panelHeight: Float,
+): Float = lerp(PILL_H, panelHeight, q.pow(1.4f))
+
+/**
+ * The glass's width [p] of the way from the pill to the panel. It runs ahead of the height, so the
+ * rows are only faint while the glass is still too narrow for them.
+ */
+private fun morphWidth(
+    p: Float,
+    pillWidth: Float,
+): Float = lerp(pillWidth, PANEL_W, if (p < 1f) p * (1.6f - 0.6f * p) else p)
 
 /** How far (screen px) the morphing panel grows before its glass paint is made again. */
 private const val PAINT_STEP_PX = 4f
@@ -189,8 +231,8 @@ private const val SWITCH_KEY = "switch"
  */
 private val SidebarSpring = GlassMotion.sidebar(visibilityThreshold = 0.002f)
 
-/** The clock under the profile name, in tabular figures so it doesn't shift as the minutes change. */
-private val ClockStyle = GlassType.Caption2.copy(fontFeatureSettings = "tnum")
+/** The clock at the right of the profile name, in tabular figures so it doesn't shift as the minutes change. */
+private val ClockStyle = GlassType.Body.copy(fontFeatureSettings = "tnum")
 
 /** Keys the page ignores while the sidebar is out. */
 private val PageKeys =
@@ -297,9 +339,8 @@ private class SidebarState {
     /** Where the page sits in the window; the panel shares its origin. */
     var pageAt by mutableStateOf(IntOffset.Zero)
 
-    /** The page frosted, seen through the panel, and how far it has faded in. */
+    /** The page frosted, seen through the panel. */
     var frost by mutableStateOf<Frost?>(null)
-    val frostIn = Animatable(0f)
 
     /** The pill's width in Apple px as measured; 0 until it has been. */
     var pillMeasured by mutableFloatStateOf(0f)
@@ -315,17 +356,17 @@ private class SidebarState {
     val windowBuffer = GlassFrost.WindowBuffer()
 
     /** The pill's width in Apple px: as measured, or an estimate for the first frame. */
-    fun pillWidth(label: String): Float = if (pillMeasured > 0f) pillMeasured else 88f + label.length * 15f
+    fun pillWidth(label: String): Float = if (pillMeasured > 0f) pillMeasured else 106f + label.length * 16f
 }
 
 /**
  * tvOS 26 TV app navigation: a sidebar instead of a top tab bar. Collapsed, it's a small glass
- * pill at the top left: the sidebar symbol and the page's name (hidden while the page is
+ * pill at the top left: a chevron, the page's icon in a badge and its name (hidden while the page is
  * scrolled). Up from the top of a page selects the pill, and OK or Left there opens the sidebar;
  * so do Back on a top level page and moving left off the page's leftmost item. Down from the pill
  * goes back to the page, and Right to the page's tab bar if it has one. The pill grows into a
- * dark glass panel (on Apple's c 25 / k 185 spring) listing Search, Home, the shown pages and
- * Settings, with the profile and time at the top and Switch Profile at the bottom.
+ * grey glass panel (on Apple's c 25 / k 185 spring) listing Search, Home, the shown pages and
+ * Settings and Switch Profile, with the profile and time along the top.
  */
 @Composable
 fun GlassNavShell(
@@ -468,7 +509,7 @@ fun GlassNavShell(
                             val w = size.width.roundToInt()
                             val h = size.height.roundToInt()
                             val fits = copy != null && at.x >= 0 && at.y >= 0 && at.x + w <= copy.width && at.y + h <= copy.height
-                            if (copy != null && fits && p > 0f && !GlassDebug.skip("pagecopy")) {
+                            if (copy != null && fits && !GlassDebug.skip("pagecopy")) {
                                 drawImage(
                                     copy,
                                     srcOffset = at,
@@ -602,6 +643,8 @@ private fun Sidebar(
     val density = LocalDensity.current.density
     LaunchedEffect(open) {
         if (!open) {
+            // Handing focus back to the page is a long frame: it's let past before anything moves.
+            withFrameNanos { }
             sidebar.progress.animateTo(0f, SidebarSpring)
             sidebar.pageCopy = null
             return@LaunchedEffect
@@ -611,11 +654,10 @@ private fun Sidebar(
             // its frost (if one was made before an opening that never finished).
             sidebar.pageCopy = null
             sidebar.frost = null
-            sidebar.frostIn.snapTo(0f)
-            // The page is copied first, as it is now, and only then does the pill start to grow:
-            // the copy (about a frame) never lands on one of the animation's frames.
+            // Everything slow comes first, while nothing moves: the page is copied and frosted,
+            // and focus goes into the sidebar. Then the pill grows with its glass already
+            // made, and no frame of it is long. A few frames' wait in all.
             val raw = withTimeoutOrNull(PAGE_COPY_WAIT_MS) { GlassFrost.copyWindow(activity, sidebar.windowBuffer) }
-            launch { sidebar.progress.animateTo(1f, SidebarSpring) }
             if (raw != null) {
                 try {
                     val px = density / 2f
@@ -623,7 +665,7 @@ private fun Sidebar(
                     val pillWidth = sidebar.pillWidth(current.label)
                     val pill =
                         RectF(
-                            at.x + (PILL_X - 10f) * px,
+                            at.x + (PILL_X - 32f) * px,
                             at.y + (PILL_Y - 10f) * px,
                             at.x + (PILL_X + pillWidth + 10f) * px,
                             at.y + (PILL_Y + PILL_H + 10f) * px,
@@ -634,21 +676,18 @@ private fun Sidebar(
                 } finally {
                     sidebar.windowBuffer.give(raw)
                 }
-            } else {
-                sidebar.frost = null
             }
-        } else {
-            // Opened again before it had closed: what's under it is still the page it was closing
-            // over (a copy now would take in the half-closed panel), so that's kept and the panel
-            // simply turns round.
-            launch { sidebar.progress.animateTo(1f, SidebarSpring) }
         }
+        // (Opened again before it had closed, what's under it is still the page it was closing
+        // over, and a copy now would take in the half-closed panel: that's kept, and the panel
+        // simply turns round.)
         // Focus moves into the sidebar only now, so the page's focused tile never starts to let go
         // in a live frame that the copy then replaces (it would jump back). A frame's wait too,
         // for the entries to become focusable.
         withFrameNanos { }
         sidebar.selectedFocus.tryRequestFocus()
-        if (sidebar.frost != null) sidebar.frostIn.animateTo(1f, tween(220))
+        withFrameNanos { }
+        sidebar.progress.animateTo(1f, SidebarSpring)
     }
 
     SidebarPanel(
@@ -725,17 +764,21 @@ private fun SidebarPanel(
     onPillRight: () -> Unit,
 ) {
     val progress = sidebar.progress
-    // The pill hides while the page is scrolled (and shows again as the sidebar opens). Fed from
+    // The pill hides while the page is scrolled, sidebar out or not (there's then no pill for it to
+    // grow from or shrink back to, so the glass fades instead). Fed from
     // the flag in an effect rather than read here, so a page's scroll doesn't recompose this.
     val pillAlpha = remember { Animatable(1f) }
     val currentScrolled by rememberUpdatedState(scrolled)
     LaunchedEffect(Unit) {
-        snapshotFlow { currentScrolled() && !sidebar.open }
+        snapshotFlow { currentScrolled() }
             .collectLatest { hide -> pillAlpha.animateTo(if (hide) 0f else 1f, tween(200)) }
     }
     val density = LocalDensity.current.density
     val paints = remember(density) { SidebarPaints(2f * density / 2f) }
     val pillLabel = current.label
+    val rows = entries.size + 2
+    val pitch = sidebarPitch(rows)
+    val panelHeight = sidebarHeight(rows)
     Box(
         modifier =
             Modifier
@@ -747,15 +790,19 @@ private fun SidebarPanel(
                     val shown = pillAlpha.value
                     if (q <= 0f && shown <= 0f) return@drawBehind
                     if (GlassDebug.skip("sidebar")) return@drawBehind
+                    // Before it moves, the pill is already in the copy of the page.
+                    if (q <= 0f && sidebar.pageCopy != null) return@drawBehind
                     // Morph from the pill to the panel.
                     val x = lerp(PILL_X, PANEL_X, q) * px
                     val y = lerp(PILL_Y, PANEL_Y, q) * px
-                    val w = lerp(sidebar.pillWidth(pillLabel), PANEL_W, p) * px
-                    val h = lerp(PILL_H, PANEL_H, q) * px
-                    val r = lerp(PILL_H / 2f, PANEL_R, q) * px
-                    val a = if (q > 0f) 1f else shown
+                    val w = morphWidth(p, sidebar.pillWidth(pillLabel)) * px
+                    val h = morphHeight(q, panelHeight) * px
+                    // Round-ended while it's small, the panel's corners once it's tall enough.
+                    val r = min(h / 2f, PANEL_R * px)
+                    // With no pill at the other end, the glass is gone before it gets that small.
+                    val a = shown + (1f - shown) * ((q - 0.12f) / 0.5f).coerceIn(0f, 1f)
                     val f = sidebar.frost
-                    val fa = if (f == null || GlassDebug.skip("frost")) 0f else sidebar.frostIn.value * q
+                    val fa = if (f == null || GlassDebug.skip("frost")) 0f else 1f
                     val at = sidebar.pageAt
                     translate(x, y) {
                         drawSoftShadow(
@@ -764,16 +811,18 @@ private fun SidebarPanel(
                             0f,
                             0.4f * q * a,
                             Size(w, h),
-                            cacheSize = Size(PANEL_W * px, PANEL_H * px),
+                            cacheSize = Size(PANEL_W * px, panelHeight * px),
                             cacheRadius = PANEL_R * px,
                         )
                         // Glass (translucent, like all menus in tvOS): the
-                        // frosted page under a 55 % platter, so its colour comes through and white
-                        // labels still read. Until the copy is ready, the plain 80 % platter.
+                        // frosted page under a grey platter, so its colour comes through and white
+                        // labels still read. The frost is there from the first frame to the last, so
+                        // the pill in the page's copy never shows through. Without one (the copy
+                        // failed), the grey turns more solid as it grows.
                         if (fa > 0f) f?.draw(this, Offset(at.x + x, at.y + y), Size(w, h), r, fa * a)
-                        val solid = 0.72f + 0.08f * q
+                        val solid = SIDEBAR_FROSTED_TINT + 0.35f * q
                         drawRoundRect(
-                            GlassColors.Platter.copy(alpha = solid + (SIDEBAR_FROSTED_TINT - solid) * fa),
+                            SidebarGrey.copy(alpha = solid + (SIDEBAR_FROSTED_TINT - solid) * fa),
                             size = Size(w, h),
                             cornerRadius = CornerRadius(r),
                             alpha = a,
@@ -782,7 +831,8 @@ private fun SidebarPanel(
                     }
                 },
     ) {
-        // The collapsed pill's contents: the sidebar symbol in a grey disc, then the page's name.
+        // The collapsed pill's contents: the page's icon in a grey badge, then its name, with a
+        // small chevron outside its left end.
         // Selected (Up from the top of a page), it turns white like any tvOS button; OK or Left
         // opens the sidebar, Down goes back to the page.
         val pillState = remember { GlassFocusState() }
@@ -796,8 +846,9 @@ private fun SidebarPanel(
                     .height(PILL_H.ap)
                     .graphicsLayer {
                         compositingStrategy = CompositingStrategy.ModulateAlpha
-                        alpha = (1f - progress.value * 3f).coerceIn(0f, 1f) * pillAlpha.value
-                    }.onSizeChanged { sidebar.pillMeasured = it.width / (density / 2f) }
+                        alpha = (1f - progress.value * 5f).coerceIn(0f, 1f) * pillAlpha.value
+                    }.drawBehind { drawPillChevron() }
+                    .onSizeChanged { sidebar.pillMeasured = it.width / (density / 2f) }
                     .semantics {
                         role = Role.Button
                         contentDescription = "$menuLabel, ${current.label}"
@@ -840,19 +891,25 @@ private fun SidebarPanel(
             contentAlignment = Alignment.CenterStart,
         ) {
             Row(
-                modifier = Modifier.padding(start = 11.ap, end = 26.ap),
+                modifier =
+                    Modifier
+                        // Stays in the middle of the glass as it settles into the pill.
+                        .graphicsLayer {
+                            val p = progress.value.coerceIn(0f, 1f)
+                            val px = density / 2f
+                            translationX = (PANEL_X - PILL_X) * p * px
+                            translationY = ((PANEL_Y - PILL_Y) * p + (morphHeight(p, panelHeight) - PILL_H) / 2f) * px
+                        }.padding(start = 6.ap, end = 28.ap),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.ap),
             ) {
                 Box(
-                    Modifier.size(38.ap).drawBehind {
-                        drawCircle(lerpColor(Color.White.copy(alpha = 0.2f), Color.Black.copy(alpha = 0.08f), pillState.focus))
-                        drawSidebarSymbol(pillState.contentColor(rest = Color.White))
-                    },
-                )
+                    Modifier.size(PILL_DISC.ap).iconBadge(pillState),
+                    contentAlignment = Alignment.Center,
+                ) { EntryIcon(current, pillState, 32) }
                 BasicText(
                     text = current.label,
-                    style = GlassType.Caption1.bold,
+                    style = GlassType.Body.bold,
                     maxLines = 1,
                     color = { pillState.contentColor(rest = GlassColors.Label) },
                 )
@@ -865,12 +922,29 @@ private fun SidebarPanel(
                 Modifier
                     .offset(x = PANEL_X.ap, y = PANEL_Y.ap)
                     .width(PANEL_W.ap)
-                    .height(PANEL_H.ap)
-                    .padding(horizontal = 18.ap, vertical = 26.ap)
+                    .height(panelHeight.ap)
+                    // The rows show only where the glass has reached.
+                    .drawWithContent {
+                        val p = progress.value.coerceIn(0f, 1f)
+                        if (p >= 1f) {
+                            drawContent()
+                        } else if (p > 0f) {
+                            val px = density / 2f
+                            val x = lerp(PILL_X, PANEL_X, p) - PANEL_X
+                            val y = lerp(PILL_Y, PANEL_Y, p) - PANEL_Y
+                            clipRect(
+                                left = x * px,
+                                top = y * px,
+                                right = (x + morphWidth(p, sidebar.pillWidth(pillLabel))) * px,
+                                bottom = (y + morphHeight(p, panelHeight)) * px,
+                            ) { this@drawWithContent.drawContent() }
+                        }
+                    }
+                    .padding(horizontal = 16.ap, vertical = PANEL_PAD_Y.ap)
                     .graphicsLayer {
                         compositingStrategy = CompositingStrategy.ModulateAlpha
-                        alpha = ((progress.value - 0.35f) / 0.65f).coerceIn(0f, 1f)
-                        translationX = (1f - progress.value.coerceIn(0f, 1f)) * -40f * density / 2f
+                        alpha = ((progress.value - 0.3f) / 0.55f).coerceIn(0f, 1f)
+                        translationX = (1f - progress.value.coerceIn(0f, 1f)) * -24f * density / 2f
                     }.onPreviewKeyEvent { ev ->
                         if (ev.type != KeyEventType.KeyDown || !open) return@onPreviewKeyEvent false
                         when (ev.key) {
@@ -892,34 +966,39 @@ private fun SidebarPanel(
                     .focusProperties { onExit = { if (sidebar.open) cancelFocusChange() } }
                     .focusGroup(),
         ) {
-            // Profile and time.
+            // Profile, with the time at its right.
             Row(
-                modifier = Modifier.padding(start = 10.ap, bottom = 22.ap),
+                modifier = Modifier.fillMaxWidth().height(HEADER_H.ap).padding(start = DISC_INSET.ap, end = 22.ap, bottom = 28.ap),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.ap),
             ) {
                 com.github.damontecres.wholphin.ui.glass.setup.GlassMonogram(
                     name = user.name,
                     imageUrl = userImage,
-                    modifier = Modifier.size(56.ap),
+                    modifier = Modifier.size(62.ap),
                 )
-                Column {
-                    Text(user.name ?: "", style = GlassType.Caption1.semibold, color = GlassColors.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val time by LocalClock.current.timeString
-                    Text(time, style = ClockStyle, color = GlassColors.LabelSecondary, maxLines = 1)
-                }
+                Text(
+                    user.name ?: "",
+                    style = GlassType.Body.semibold,
+                    color = GlassColors.Label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                val time by LocalClock.current.timeString
+                Text(time, style = ClockStyle, color = Color.White.copy(alpha = 0.85f), maxLines = 1)
             }
             entries.forEach { entry ->
                 SidebarRow(
                     entry = entry,
+                    pitch = pitch,
                     selected = entry.key == current.key,
                     enabled = open,
                     focusRequester = if (entry.key == current.key) sidebar.selectedFocus else null,
                     onClick = { onChoose(entry) },
                 )
             }
-            Spacer(Modifier.weight(1f))
-            SidebarRow(entry = settings, selected = false, enabled = open, focusRequester = null, onClick = { onChoose(settings) })
+            SidebarRow(entry = settings, pitch = pitch, selected = false, enabled = open, focusRequester = null, onClick = { onChoose(settings) })
             // Switches to another profile on this server (named under the label).
             val switchEntry =
                 remember(serverName, onSwitchUser) {
@@ -927,6 +1006,7 @@ private fun SidebarPanel(
                 }
             SidebarRow(
                 entry = switchEntry,
+                pitch = pitch,
                 selected = false,
                 enabled = open,
                 focusRequester = null,
@@ -936,20 +1016,24 @@ private fun SidebarPanel(
     }
 }
 
-/** SF Symbols' sidebar.left, drawn: a rounded window with a shaded column on its left. */
-private fun DrawScope.drawSidebarSymbol(color: Color) {
+/** The round badge behind a menu icon: light on the grey glass, faint on the focused white row. */
+private fun Modifier.iconBadge(state: GlassFocusState): Modifier =
+    drawBehind { drawCircle(lerpColor(Color.White.copy(alpha = 0.22f), Color.Black.copy(alpha = 0.07f), state.focus)) }
+
+/** The small "‹" outside the pill's left end: there's a menu that way. */
+private fun DrawScope.drawPillChevron() {
     val px = density / 2f
-    val w = 22f * px
-    val h = 17f * px
-    val line = 2.2f * px
-    val col = 8f * px
-    val tl = Offset((size.width - w) / 2f, (size.height - h) / 2f)
-    val r = CornerRadius(4.5f * px)
-    clipRect(tl.x, tl.y, tl.x + col, tl.y + h) {
-        drawRoundRect(color, tl, Size(w, h), r, alpha = 0.45f)
-    }
-    drawRoundRect(color, tl, Size(w, h), r, style = Stroke(line))
-    drawLine(color, Offset(tl.x + col, tl.y), Offset(tl.x + col, tl.y + h), line)
+    val cx = -PILL_CHEVRON_X * px
+    val cy = size.height / 2f
+    val dx = 4f * px
+    val dy = 13f * px
+    val path =
+        Path().apply {
+            moveTo(cx + dx, cy - dy)
+            lineTo(cx - dx, cy)
+            lineTo(cx + dx, cy + dy)
+        }
+    drawPath(path, Color.White.copy(alpha = 0.85f), style = Stroke(4f * px, cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
 private fun lerp(
@@ -961,18 +1045,21 @@ private fun lerp(
 @Composable
 private fun SidebarRow(
     entry: SidebarEntry,
+    pitch: Float,
     selected: Boolean,
     enabled: Boolean,
     focusRequester: FocusRequester?,
     onClick: () -> Unit,
 ) {
     val state = remember { GlassFocusState() }
+    val height = pitch - ROW_GAP
+    val disc = height - 2 * DISC_INSET
     Box(
         modifier =
             Modifier
-                .padding(vertical = ((ROW_PITCH - ROW_H) / 2).ap)
+                .padding(vertical = (ROW_GAP / 2).ap)
                 .fillMaxWidth()
-                .height(ROW_H.ap)
+                .height(height.ap)
                 .semantics {
                     role = Role.Button
                     contentDescription = entry.subtitle?.let { "${entry.label}, $it" } ?: entry.label
@@ -982,22 +1069,22 @@ private fun SidebarRow(
                 .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
                 .focusProperties { canFocus = enabled }
                 .focusable(enabled)
-                .glassBody(state, GlassStyle.Clear, ROW_H / 2f, growPx = 8f, plateColor = GlassColors.MenuRowFocused, shadow = false, selected = selected, selectedColor = Color.White.copy(alpha = 0.14f)),
+                .glassBody(state, GlassStyle.Clear, height / 2f, growPx = 8f, plateColor = GlassColors.MenuRowFocused, shadow = false, selected = selected, selectedColor = Color.White.copy(alpha = 0.14f)),
         contentAlignment = Alignment.CenterStart,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 22.ap),
+            modifier = Modifier.padding(start = DISC_INSET.ap, end = 22.ap),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(18.ap),
         ) {
-            Box(Modifier.size(34.ap), contentAlignment = Alignment.Center) { EntryIcon(entry, state, 30) }
+            Box(Modifier.size(disc.ap).iconBadge(state), contentAlignment = Alignment.Center) { EntryIcon(entry, state, (disc * 0.56f).roundToInt()) }
             Column {
                 BasicText(
                     text = entry.label,
-                    style = GlassType.Caption1.semibold,
+                    style = GlassType.Body.semibold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    color = { state.contentColor(rest = if (selected) Color.White else Color.White.copy(alpha = 0.85f)) },
+                    color = { state.contentColor() },
                 )
                 entry.subtitle?.let { subtitle ->
                     BasicText(
@@ -1005,7 +1092,7 @@ private fun SidebarRow(
                         style = GlassType.Caption2,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = { state.contentColor(rest = GlassColors.LabelSecondary, focused = Color.Black.copy(alpha = 0.6f)) },
+                        color = { state.contentColor(rest = Color.White.copy(alpha = 0.7f), focused = Color.Black.copy(alpha = 0.6f)) },
                     )
                 }
             }

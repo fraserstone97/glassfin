@@ -266,6 +266,7 @@ private fun PersonHero(
                         BioBlock(text = bio, onClick = overviewOnClick, focusRequester = bioFocus, modifier = Modifier.weight(1f))
                     }
                     GlassCircleButton(
+                        style = GlassStyle.Inset,
                         icon = if (person.favorite) Icons.Filled.Check else Icons.Filled.Add,
                         description = if (person.favorite) "In Favourites" else "Add to Favourites",
                         onClick = favoriteOnClick,

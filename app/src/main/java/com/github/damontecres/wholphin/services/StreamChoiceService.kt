@@ -118,17 +118,15 @@ class StreamChoiceService
                 ?: chooseSource(dto.mediaSources) // dto.mediaSources?.firstOrNull()
 
         /**
-         * Returns the [MediaSourceInfo] with the highest video resolution
+         * Returns the [MediaSourceInfo] with the widest video. Width, not pixel count, so a
+         * taller frame of the same film (an open-matte copy beside the cinema framing) doesn't
+         * win: versions of equal width keep the server's order, and the first one plays.
          */
         fun chooseSource(sources: List<MediaSourceInfo>?) =
             sources?.letNotEmpty { sources ->
-                val result =
-                    sources.maxByOrNull { s ->
-                        s.mediaStreams?.firstOrNull { it.type == MediaStreamType.VIDEO }?.let { video ->
-                            (video.width ?: 0) * (video.height ?: 0)
-                        } ?: 0
-                    }
-                result
+                sources.maxByOrNull { s ->
+                    s.mediaStreams?.firstOrNull { it.type == MediaStreamType.VIDEO }?.width ?: 0
+                }
             }
 
         /**
