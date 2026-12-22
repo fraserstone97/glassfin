@@ -164,10 +164,10 @@ private const val PANEL_X = 35f
 private const val PAGE_DIM = 0.35f
 
 /** The platter's alpha over the frosted page once open. */
-private const val SIDEBAR_FROSTED_TINT = 0.50f
+internal const val SIDEBAR_FROSTED_TINT = 0.50f
 
-/** The menu's and pill's smoky grey, thin enough for the page's colours to come through. */
-private val SidebarGrey = Color(0xFF2A2C31)
+/** The menu's, pill's and tab bar's smoky grey, thin enough for the page's colours to come through. */
+internal val SidebarGrey = Color(0xFF2A2C31)
 private const val PANEL_Y = 35f
 private const val PANEL_W = 430f
 
@@ -177,8 +177,8 @@ private const val PANEL_PAD_Y = 26f
 private const val HEADER_H = 96f
 private const val PANEL_R = 52f
 private const val PILL_X = 56f
-private const val PILL_Y = 46f
-private const val PILL_H = 67f
+internal const val PILL_Y = 46f
+internal const val PILL_H = 67f
 
 /** The pill's icon badge, and the "back" chevron's middle, that far left of the pill. */
 private const val PILL_DISC = 55

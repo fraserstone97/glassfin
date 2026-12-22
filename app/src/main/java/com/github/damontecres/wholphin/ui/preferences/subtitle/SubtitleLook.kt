@@ -23,8 +23,9 @@ enum class SubtitleLook(
     val bold: Boolean,
 ) {
     /**
-     * Film subtitles as in Kill Bill and Inglourious Basterds: Arial Bold (its free twin) in
-     * golden yellow, over a small crisp shadow. The default.
+     * Film subtitles as in Kill Bill and Inglourious Basterds: Arial (its free twin) in golden
+     * yellow, over a small crisp shadow. The default. Drawn at a medium weight, since bold was too
+     * heavy on a TV; still stored as bold, which is how settings already saved are recognised.
      */
     YELLOW(Color(0xFFF5C200), true),
 
@@ -41,7 +42,7 @@ enum class SubtitleLook(
 
 private val yellowTypeface by lazy {
     typeface(Typeface.DEFAULT_BOLD) {
-        Typeface.createFromAsset(it.assets, "font-liberation/LiberationSans-Bold.ttf")
+        Typeface.createFromAsset(it.assets, "font-arimo/Arimo-Medium.ttf")
     }
 }
 

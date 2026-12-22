@@ -45,7 +45,7 @@ class SubtitleLookTest {
     }
 
     @Test
-    fun `the default is film yellow, bold over a shadow, with no box`() {
+    fun `the default is film yellow, stored as bold, over a shadow, with no box`() {
         assertEquals(SubtitleLook.YELLOW, default.look)
         assertEquals(0xF5C200, default.fontColor and 0xFFFFFF)
         assertEquals(true, default.fontBold)
