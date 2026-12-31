@@ -112,4 +112,88 @@ class NavigationManagerTest {
         assertEquals(0, exits.size)
         assertEquals(listOf(Destination.Home()), nav.backStack.toList())
     }
+
+    private fun page(kind: BaseItemKind) = Destination.MediaItem(UUID.randomUUID(), kind)
+
+    private fun opened(vararg pages: Destination) = NavigationManager().apply { pages.forEach(::navigateTo) }
+
+    private fun NavigationManager.pages() = backStack.drop(1)
+
+    @Test
+    fun backFromAnyRelatedTitleReturnsToTheFirst() {
+        val (first, second, third, fourth) = List(4) { page(BaseItemKind.MOVIE) }
+        val nav = opened(first, second, third, fourth)
+        assertEquals(listOf(first, fourth), nav.pages())
+
+        nav.goBack()
+        assertEquals(listOf(first), nav.pages())
+        nav.goBack()
+        assertEquals(listOf(Destination.Home()), nav.backStack.toList())
+    }
+
+    @Test
+    fun oneRelatedTitleIsAsBefore() {
+        val (first, second) = List(2) { page(BaseItemKind.MOVIE) }
+        assertEquals(listOf(first, second), opened(first, second).pages())
+    }
+
+    @Test
+    fun titlesPickedFromAPersonGoBackToThem() {
+        val (first, second, third, fourth) = List(4) { page(BaseItemKind.MOVIE) }
+        val person = page(BaseItemKind.PERSON)
+
+        assertEquals(listOf(first, second, person), opened(first, second, person).pages())
+        assertEquals(listOf(first, person, third), opened(first, second, person, third).pages())
+        assertEquals(listOf(first, fourth), opened(first, second, person, third, fourth).pages())
+    }
+
+    @Test
+    fun titlesOpenedFromACollectionOrGridGoBackToIt() {
+        val (first, second, third) = List(3) { page(BaseItemKind.MOVIE) }
+        val collection = page(BaseItemKind.BOX_SET)
+
+        assertEquals(listOf(collection, third), opened(collection, first, second, third).pages())
+        assertEquals(
+            listOf(Destination.Favorites, first, third),
+            opened(Destination.Favorites, first, second, third).pages(),
+        )
+    }
+
+    @Test
+    fun episodesGoBackToTheirSeries() {
+        val movie = page(BaseItemKind.MOVIE)
+        val between = page(BaseItemKind.MOVIE)
+        val series = page(BaseItemKind.SERIES)
+        val (one, two) = List(2) { page(BaseItemKind.EPISODE) }
+
+        assertEquals(listOf(movie, series, one), opened(movie, between, series, one).pages())
+        assertEquals(listOf(series, two), opened(series, one, two).pages())
+    }
+
+    @Test
+    fun playbackKeepsThePageUnderIt() {
+        val (first, second) = List(2) { page(BaseItemKind.MOVIE) }
+        val nav = opened(first, second, playback)
+        assertEquals(listOf(first, second, playback), nav.pages())
+
+        nav.goBack()
+        assertEquals(listOf(first, second), nav.pages())
+    }
+
+    @Test
+    fun openingTheFirstTitleAgainGoesBackToIt() {
+        val (first, second) = List(2) { page(BaseItemKind.MOVIE) }
+        assertEquals(listOf(first), opened(first, second, first).pages())
+    }
+
+    @Test
+    fun relatedTitlesKeepTheHandedOffPage() {
+        val (nav, exits) = handedOff()
+        repeat(3) { nav.navigateTo(page(BaseItemKind.MOVIE)) }
+
+        nav.goBack()
+        assertEquals(listOf(Destination.Home(), item), nav.backStack.toList())
+        nav.goBack()
+        assertEquals(1, exits.size)
+    }
 }

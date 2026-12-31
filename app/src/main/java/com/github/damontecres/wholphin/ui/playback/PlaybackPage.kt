@@ -588,7 +588,9 @@ fun PlaybackPageContent(
                 player = player,
                 controllerViewState = controllerViewState,
                 showPlay = playPauseState.showPlay,
-                previousEnabled = true,
+                // No Previous circle: Apple's player has none. "Watch from Start" is on the title's page,
+                // and a remote's own Previous key still works.
+                previousEnabled = false,
                 nextEnabled = state.hasNext,
                 seekEnabled = true,
                 seekForward = preferences.appPreferences.playbackPreferences.skipForwardMs.milliseconds,

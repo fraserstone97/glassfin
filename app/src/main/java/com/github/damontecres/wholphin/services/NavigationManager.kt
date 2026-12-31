@@ -1,8 +1,10 @@
 package com.github.damontecres.wholphin.services
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.navigation3.runtime.NavBackStack
 import com.github.damontecres.wholphin.ui.nav.Destination
 import org.acra.ACRA
+import org.jellyfin.sdk.model.api.BaseItemKind
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -34,9 +36,24 @@ class NavigationManager
 
         /**
          * Go to the specified [com.github.damontecres.wholphin.ui.nav.Destination]
+         *
+         * Going from one related title to the next doesn't pile them up: each takes the place of
+         * the last, so Back returns to the title the browsing began on and then to where that was
+         * opened. See [keptUnder].
          */
         fun navigateTo(destination: Destination) {
-            backStack.add(destination)
+            synchronized(this) {
+                val kept = keptUnder(backStack.toList(), destination, exitAt)
+                val all = kept.size == backStack.size
+                // One change, so the page being left still draws beneath the new one's fade
+                Snapshot.withMutableSnapshot {
+                    for (i in backStack.lastIndex downTo 0) {
+                        if (i !in kept) backStack.removeAt(i)
+                    }
+                    // Dropping back to the very title being opened is enough
+                    if (all || backStack.last() != destination) backStack.add(destination)
+                }
+            }
             log()
         }
 
@@ -135,3 +152,46 @@ class NavigationManager
             ACRA.errorReporter.putCustomData("destination", dest)
         }
     }
+
+/**
+ * Which pages of [stack] (by index) stay under [destination] when it opens.
+ *
+ * Everything stays unless [destination] is a title opened from another title. Then, of the titles,
+ * people and collections browsed through in a row, only the first stays, plus the page just left if
+ * [destination] was picked from a list on it: a person's or collection's titles, a series' episodes.
+ * A page another app opened ([exitAt]) and everything under it always stay.
+ */
+internal fun keptUnder(
+    stack: List<Destination>,
+    destination: Destination,
+    exitAt: Int? = null,
+): Set<Int> {
+    val all = stack.indices.toSet()
+    if (!destination.isTitle) return all
+    val before = stack.indexOfLast { !it.isTitle && !it.isTitleList }
+    val start = maxOf(before + 1, exitAt ?: 0)
+    if (start >= stack.lastIndex) return all
+    val top = stack.last()
+    val pickedFromTop = top.isTitleList || (top.isSeries && destination.isEpisode)
+    return all.filterTo(mutableSetOf()) { it <= start || (it == stack.lastIndex && pickedFromTop) }
+}
+
+private val Destination.kind: BaseItemKind?
+    get() =
+        when (this) {
+            is Destination.MediaItem -> type
+            is Destination.SeriesOverview -> type
+            else -> null
+        }
+
+private val Destination.isTitle: Boolean
+    get() = kind == BaseItemKind.MOVIE || isSeries || isEpisode
+
+private val Destination.isTitleList: Boolean
+    get() = kind == BaseItemKind.PERSON || kind == BaseItemKind.BOX_SET
+
+private val Destination.isSeries: Boolean
+    get() = kind == BaseItemKind.SERIES
+
+private val Destination.isEpisode: Boolean
+    get() = kind == BaseItemKind.EPISODE

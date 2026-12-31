@@ -82,6 +82,7 @@ fun CollectionFolderViewScope.CollectionFolderGrid(
         positionCallback = positionCallback,
         emptyText = emptyTitle,
         emptyMessage = emptyMessage,
+        sections = directorSection(items, sortAndDirection),
         modifier = modifier,
     ) { index, item, focusRequester, onFocus ->
         com.github.damontecres.wholphin.ui.glass.ItemTile(
@@ -392,4 +393,21 @@ fun CollectionFolderHeader(
             }
         }
     }
+}
+
+/**
+ * Glassfin: the Collections tab lists directors' collections after the rest, under their own heading.
+ * They're marked on the server by a sort name starting "zz director", which also
+ * puts them last; the heading shows only while the grid is in name order with them all at the end.
+ */
+private fun directorSection(
+    items: List<com.github.damontecres.wholphin.data.model.BaseItem?>,
+    sortAndDirection: SortAndDirection,
+): Map<Int, String> {
+    if (sortAndDirection.sort != ItemSortBy.SORT_NAME || items.any { it == null }) return emptyMap()
+    fun director(it: com.github.damontecres.wholphin.data.model.BaseItem?) =
+        it?.type == BaseItemKind.BOX_SET && it.data.sortName.orEmpty().startsWith("zz director")
+    val first = items.indexOfFirst { director(it) }
+    if (first <= 0 || items.drop(first).any { !director(it) }) return emptyMap()
+    return mapOf(first to "Directors")
 }

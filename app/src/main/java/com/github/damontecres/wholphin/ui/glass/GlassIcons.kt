@@ -121,7 +121,9 @@ object GlassIcons {
         )
     }
     val Pause: ImageVector by lazy { icon("Pause", "M6 19h4V5H6v14zm8-14v14h4V5h-4z") }
-    val SkipPrevious: ImageVector by lazy { icon("SkipPrevious", "M6 6h2v12H6zm3.5 6l8.5 6V6z") }
+    // The arrow starts from an absolute point: Compose measures a relative move after "z" from the wrong
+    // place, which pushed half the arrow out of the icon.
+    val SkipPrevious: ImageVector by lazy { icon("SkipPrevious", "M6 6h2v12H6zM9.5 12l8.5 6V6z") }
     val SkipNext: ImageVector by lazy { icon("SkipNext", "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z") }
 
     /** Jump back (an open arrow loop; the seconds are drawn inside it). */

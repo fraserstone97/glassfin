@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -92,15 +93,19 @@ fun <T> GlassGrid(
     positionCallback: ((columns: Int, position: Int) -> Unit)? = null,
     emptyText: String = "Nothing Here Yet",
     emptyMessage: String? = null,
+    sections: Map<Int, String> = emptyMap(),
     tile: @Composable (index: Int, item: T?, focusRequester: FocusRequester?, onFocus: () -> Unit) -> Unit,
 ) {
+    // Glassfin: headings across the grid before some items (Collections' "Directors").
+    // Item indices stay the callers'; only the grid's own positions count the headings in.
+    fun gridIndex(index: Int) = index + sections.keys.count { it <= index }
     val topInset = LocalGlassTopInset.current
     val start = remember(initialPosition, items.size) { initialPosition.coerceIn(0, (items.size - 1).coerceAtLeast(0)) }
     var focusedIndex by rememberSaveable { mutableIntStateOf(start) }
     // Read once for the first scroll position; the grid doesn't recompose when it changes.
     val gridState =
         rememberLazyGridState(
-            initialFirstVisibleItemIndex = Snapshot.withoutReadObservation { (focusedIndex - columns).coerceAtLeast(0) },
+            initialFirstVisibleItemIndex = Snapshot.withoutReadObservation { (gridIndex(focusedIndex) - columns).coerceAtLeast(0) },
         )
     val scope = rememberCoroutineScope()
     val restoreFocus = remember { FocusRequester() }
@@ -120,7 +125,7 @@ fun <T> GlassGrid(
     fun jumpTo(index: Int) {
         if (index !in items.indices) return
         scope.launch {
-            gridState.scrollToItem((index - columns).coerceAtLeast(0))
+            gridState.scrollToItem((gridIndex(index) - columns).coerceAtLeast(0))
             focusedIndex = index
             // The tile at the new index takes the requester on the next composition.
             androidx.compose.runtime.withFrameNanos { }
@@ -178,7 +183,19 @@ fun <T> GlassGrid(
                     .focusRestorer(restoreFocus)
                     .focusGroup(),
         ) {
-            items(items.size) { index ->
+            for (index in items.indices) {
+                sections[index]?.let { heading ->
+                    item(key = "section-$index", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }, contentType = "section") {
+                        androidx.compose.foundation.text.BasicText(
+                            text = heading,
+                            style = GlassType.Callout.bold,
+                            maxLines = 1,
+                            color = { GlassColors.LabelSecondary },
+                            modifier = Modifier.padding(top = GlassLayout.SHELF_HEADER_TOP.ap),
+                        )
+                    }
+                }
+                item(contentType = "tile") {
                 val item = items[index]
                 // Changes only for the tile focus leaves and the one it reaches.
                 val isTarget by remember(index) { derivedStateOf { index == focusedIndex } }
@@ -189,6 +206,7 @@ fun <T> GlassGrid(
                 ) {
                     focusedIndex = index
                     positionCallback?.invoke(columns, index)
+                }
                 }
             }
         }
